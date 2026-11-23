@@ -55,13 +55,21 @@ pub struct Workflow {
 
 pub fn backend_key(settings: &Settings) -> String {
     // No credentials are stored. Provider-specific history must not cross brains.
-    json!([
+    let mut key = json!([
         settings.model_backend,
         settings.cloud_provider,
         settings.cloud_model,
         settings.model_path
-    ])
-    .to_string()
+    ]);
+    // Your own server is another brain at another address, or once it no longer only runs
+    // on this Mac: those decide where the task's context goes and what it may include.
+    if let Some(address) = crate::model::server_address(settings).filter(|_| settings.model_backend == "cloud") {
+        let address = address.unwrap_or_else(|_| settings.cloud_url.trim().to_string());
+        if let Some(parts) = key.as_array_mut() {
+            parts.extend([json!(address), json!(settings.cloud_on_this_mac)]);
+        }
+    }
+    key.to_string()
 }
 
 impl Workflow {

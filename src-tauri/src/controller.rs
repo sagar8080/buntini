@@ -5825,6 +5825,45 @@ for line in sys.stdin:
         assert_eq!(replay.state, "unknown");
     }
 
+    #[tokio::test]
+    async fn a_waiting_approval_never_runs_against_another_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("data"), dir.path().join("cache"), dir.path().into()).unwrap();
+        let channel = Channel::new(|_| Ok(()));
+        let settings = Settings { model_backend: "cloud".into(), cloud_provider: "custom".into(), cloud_url: "localhost:11434".into(), cloud_model: "llama3.2".into(), ..Settings::default() };
+        let id = {
+            let store = state.store.lock().unwrap();
+            store.save_settings(&settings).unwrap();
+            let mut task: TaskRecord = serde_json::from_value(json!({"id":"server-task","prompt":"Open the project site","answer":"","state":"running","createdAt":now(),"sources":[],"files":[]})).unwrap();
+            let mut flow = Workflow::new(&task, "auto", &settings, vec![], None, &["open_link"]);
+            let id = flow.begin("open_link", json!({"url":"https://example.com/"}), json!({"role":"assistant"}), true, true).unwrap();
+            task.state = flow.state.clone();
+            task.handoff = Some("action".into());
+            task.action = Some(json!({"id":id,"tool":"open_link","title":"Open this link?","fields":[],"note":""}));
+            store.checkpoint(&mut flow, &task).unwrap();
+            id
+        };
+        for change in [
+            |s: &mut Settings| s.cloud_url = "192.168.1.20:11434".into(),
+            |s: &mut Settings| s.cloud_on_this_mac = true,
+        ] {
+            let mut changed = settings.clone();
+            change(&mut changed);
+            state.store.lock().unwrap().save_settings(&changed).unwrap();
+            let refused = open_approval_in(&state.store.lock().unwrap(), &id).unwrap_err();
+            assert!(refused.starts_with("Switch back to the brain"), "{refused}");
+            let refused = run_workflow_action_using(&state, &id, json!({"url":"https://example.com/"}), &channel, |_, _, _| async move { panic!("nothing may run against another server") }).await.unwrap_err();
+            assert!(refused.starts_with("Switch back to the brain"), "{refused}");
+        }
+        // The same server written another way is still that server.
+        let same = Settings { cloud_url: "http://127.0.0.1:11434/v1".into(), ..settings.clone() };
+        state.store.lock().unwrap().save_settings(&same).unwrap();
+        assert!(open_approval_in(&state.store.lock().unwrap(), &id).is_ok());
+        // Other brains' saved context keeps the key it had.
+        let apple = Settings { cloud_url: "192.168.1.20:11434".into(), cloud_on_this_mac: true, ..Settings::default() };
+        assert_eq!(crate::workflows::backend_key(&apple), crate::workflows::backend_key(&Settings::default()));
+    }
+
     #[test]
     fn a_stale_approval_id_is_refused() {
         let dir = tempfile::tempdir().unwrap();
