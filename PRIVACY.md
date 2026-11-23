@@ -1,6 +1,6 @@
 # Buntini privacy policy
 
-*Last updated: November 16, 2026. This describes what the app does; it is not legal advice. Have it reviewed before a commercial launch.*
+*Last updated: November 22, 2026. This describes what the app does; it is not legal advice. Have it reviewed before a commercial launch.*
 
 Buntini is a desktop companion that runs on your Mac. There are no Buntini servers and no Buntini account. We (the people who make Buntini) never receive your messages, files, settings or usage.
 
@@ -84,6 +84,13 @@ Each provider handles your data under its own terms and privacy policy. Browser
 research and keyless integrations do not need an API key. Keyed APIs use only
 credentials you add, and their requests are reserved against the configured
 limits before dispatch. Browser search does not consume a search-API reservation.
+
+Tools you added (MCP servers) and the Python that runs a local model are programs
+that run under your macOS account. They can do what any program you run can, and
+macOS may let them use the permissions you gave Buntini, such as Accessibility,
+Automation or access to your files. Buntini's Privacy settings decide what it
+hands them, not what they can reach on their own. Add only tools and Python
+environments you trust.
 
 ## Your controls
 
