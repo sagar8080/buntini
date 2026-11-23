@@ -305,7 +305,8 @@ fn compound_request(prompt: &str) -> bool {
 /// `recent`: the user's last few messages, newest first, for follow-ups such as "yes, play
 /// it" or "that's the wrong song".
 pub fn recognise(prompt: &str, recent: &[String]) -> Option<Skill> {
-    if compound_request(prompt) {
+    // Text handed over to work on is never a command, nor a reason to read the screen.
+    if compound_request(prompt) || crate::completion::works_on_supplied_text(prompt) {
         return None;
     }
     let text = words(prompt);
@@ -378,6 +379,19 @@ mod tests {
             let (typed_skill, proper_skill) = (recognise(typed, &[]), recognise(proper, &[]));
             assert!(proper_skill.is_some(), "{proper}");
             assert_eq!(format!("{typed_skill:?}"), format!("{proper_skill:?}"), "{typed}");
+        }
+    }
+
+    #[test]
+    fn text_handed_over_to_work_on_is_never_a_command() {
+        // Quoted, "this" is the text to work on, not what's on screen.
+        for (supplied, alone) in [
+            ("Translate “this” into French", "translate this into French"),
+            ("Summarise \"this email\"", "summarise this email"),
+            ("Proofread `this`", "proofread this"),
+        ] {
+            assert!(recognise(alone, &[]).is_some(), "{alone}");
+            assert_eq!(recognise(supplied, &[]), None, "{supplied}");
         }
     }
 
