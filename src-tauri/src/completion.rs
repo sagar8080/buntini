@@ -104,7 +104,7 @@ pub(crate) fn non_action(clause: &str) -> bool {
     is_explanation(clause)
         // "Remind me what I was supposed to buy" asks; "remind me to buy milk" doesn't.
         || ["remind me what", "remind me who", "remind me when", "remind me where", "remind me which", "remind me whether", "remind me if"].iter().any(|s| clause.starts_with(s))
-        || (["don't ", "do not ", "never ", "no need to "]
+        || (["don't ", "don’t ", "do not ", "never ", "no need to "]
             .iter()
             .any(|s| clause.starts_with(s))
             // "Don't let me forget to water the plants" asks for a reminder.
@@ -351,6 +351,122 @@ pub(crate) const NOT_A_DIRECT_COMMAND: [&str; 14] = [
     "add_reminder", "add_calendar_event", "create_note", "draft_email", "reply_email", "send_message", "start_call",
     "update_calendar_event", "reschedule_reminder", "complete_reminder", "append_to_note", "set_timer", "create_saved_search", "create_price_watch",
 ];
+
+/// Words that ask for something to be done to text the user gives after a colon.
+const TEXT_WORK: &[&str] = &[
+    "make", "rewrite", "rephrase", "reword", "fix", "proofread", "summarise", "summarize", "translate",
+    "shorten", "polish", "tidy", "turn", "improve", "edit", "correct", "simplify", "paraphrase", "check",
+    "soften", "tone", "clean",
+];
+
+/// "make this sound less rude: i already told you this twice, read the email": what is
+/// after the colon is the text to work on, not more instructions, and the words before it
+/// are about that text. Such a request asks for nothing beyond the answer.
+pub(crate) fn works_on_supplied_text(prompt: &str) -> bool {
+    let lower = prompt.trim().to_ascii_lowercase();
+    if let Some((language, phrase)) = lower.strip_prefix("in ").and_then(|text| text.split_once(',')) {
+        let words: Vec<_> = language.split_whitespace().collect();
+        if (1..=3).contains(&words.len())
+            && language.chars().all(|ch| ch.is_alphabetic() || ch.is_whitespace() || ch == '-')
+            && ["how would you say ", "how do you say ", "how do i say "]
+                .iter()
+                .any(|cue| phrase.trim_start().strip_prefix(cue).is_some_and(|text| !text.trim().is_empty()))
+        {
+            return true;
+        }
+    }
+    if let Some((at, mark)) = prompt.char_indices().find(|(_, ch)| ['"', '“', '`'].contains(ch)) {
+        let head = prompt[..at].to_lowercase();
+        let tokens = words(request_clause(&head));
+        let close = if mark == '“' { '”' } else { mark };
+        if tokens.len() <= 8
+            && tokens.first().is_some_and(|verb| TEXT_WORK.contains(verb))
+            && !tokens.iter().any(|word| ["and", "then"].contains(word))
+            && prompt[at + mark.len_utf8()..].split_once(close).is_some_and(|(body, tail)| {
+                !body.trim().is_empty()
+                    && !words(&tail.to_lowercase()).iter().any(|word| ["and", "then"].contains(word))
+            })
+        {
+            return true;
+        }
+    }
+    match prompt.split_once(':') {
+        Some((head, body)) => {
+            if head.ends_with(|ch: char| ch.is_ascii_digit()) && body.starts_with(|ch: char| ch.is_ascii_digit()) {
+                return false;
+            }
+            let head = head.to_lowercase();
+            let tokens = words(request_clause(&head));
+            let supplied = matches!(tokens.as_slice(),
+                ["rewrite" | "rephrase" | "reword" | "translate" | "proofread" | "paraphrase" | "shorten" | "soften" | "summarize" | "summarise",
+                 "this", "email" | "message" | "note" | "text", ..])
+                && !tokens.iter().any(|word| ["from", "called", "named", "titled", "above", "selected"].contains(word));
+            tokens.len() <= 8
+                && !body.trim().is_empty()
+                && tokens.first().is_some_and(|verb| TEXT_WORK.contains(verb))
+                && !tokens.iter().any(|word| ["and", "then"].contains(word))
+                && (supplied || !tokens.iter().any(|word| ["note", "notes", "reminder", "email", "mail", "text", "message", "event", "calendar"].contains(word)))
+        }
+        None => false,
+    }
+}
+
+/// The request's own instructions: none when it only works on text it supplies.
+pub(crate) fn without_supplied_text(prompt: &str) -> &str {
+    if works_on_supplied_text(prompt) { "" } else { prompt }
+}
+
+/// Words that hand a request to an account or tool: "use PayPal to …".
+const DELEGATION_VERBS: &[&str] = &["use", "using", "ask", "tell", "have", "get"];
+
+/// "use my card to buy …", "ask PayPal to pay …".
+fn uses_payment_account(tokens: &[&str]) -> bool {
+    let Some((lead, rest)) = tokens.split_first() else { return false };
+    if !DELEGATION_VERBS.contains(lead) {
+        return false;
+    }
+    let Some(at) = rest.iter().position(|word| *word == "to") else { return false };
+    let (instrument, action) = rest.split_at(at);
+    !instrument.is_empty()
+        && (payment_command(&action[1..])
+            || (instrument.iter().any(|word| ["account", "card", "wallet", "paypal", "venmo"].contains(word))
+                && matches!(action, ["to", "buy" | "purchase" | "order" | "transfer", ..])))
+}
+
+/// "pay the bill", "settle the invoice", "make a payment": moving money.
+fn payment_command(tokens: &[&str]) -> bool {
+    match tokens {
+        ["pay", ..] => true,
+        ["settle" | "clear" | "cover" | "process" | "make" | "submit" | "send" | "remit", rest @ ..] => {
+            rest.iter().any(|word| ["payment", "payments", "invoice", "bill", "balance", "dues", "debt"].contains(word))
+                && !rest.first().is_some_and(|word| ["a", "the"].contains(word) && rest.get(1) == Some(&"reminder"))
+                && (!matches!(tokens[0], "make" | "submit" | "send" | "remit" | "process")
+                    || rest.iter().any(|word| ["payment", "payments"].contains(word)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a request asks for a payment anywhere in it, which Buntini never makes: not a
+/// question about one, a negated one or one in text the user supplied to work on.
+pub(crate) fn requests_payment(prompt: &str) -> bool {
+    unquoted(without_supplied_text(prompt)).split([';', '\n', '.', '!', '?', ',']).any(|clause| {
+        let request = request_clause(clause);
+        if non_action(request) {
+            return false;
+        }
+        let payment = |text: &str| {
+            let text = text.trim_start();
+            let tokens = words(request_clause(text.strip_prefix("then ").unwrap_or(text)));
+            payment_command(&tokens) || uses_payment_account(&tokens)
+        };
+        let sequence = request.replace(" and then ", ";").replace(" then ", ";");
+        sequence.split(';').any(payment)
+            || (words(request).first().is_some_and(|word| {
+                DELEGATION_VERBS.contains(word) || ["find", "check", "read", "open", "look", "show"].contains(word)
+            }) && request.split(" and ").skip(1).any(payment))
+    })
+}
 
 pub(crate) fn requested_actions(prompt: &str) -> (Vec<&'static str>, bool) {
     // "Follow up with Ana until she replies" asks for a goal now; each follow-up is a

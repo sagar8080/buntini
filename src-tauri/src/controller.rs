@@ -973,6 +973,9 @@ async fn run_workflow_action(
     .await
 }
 
+/// A saved task with an added tool's call, whose words don't ask that tool for anything.
+const NO_CONNECTOR_REQUEST: &str = "This task doesn’t ask to run an added tool. Start a new task to continue.";
+
 async fn run_workflow_action_using<F, Fut>(
     state: &AppState,
     id: &str,
@@ -1038,6 +1041,10 @@ where
             return Err("This task is no longer waiting for an action approval.".into());
         }
         let tool = intent.tool.clone();
+        // Saved before this check existed, or changed since: a payment never runs.
+        if crate::completion::requests_payment(&flow.goal) || crate::completion::requests_payment(&flow.contract.current_request) {
+            return Err(crate::mcp::PAYMENT.into());
+        }
         let added_tool = intent.evidence.as_ref().and_then(|evidence| evidence.get("addedTool")).cloned();
         // Which email a reply answers, and its recipient, are not the sheet's to change;
         // when the user picked one the search found, they come from that search.
@@ -1047,6 +1054,14 @@ where
         if crate::mcp::is_tool(&tool) {
             // The tool may have been removed or changed since it was proposed.
             let servers = store.mcp_servers()?;
+            if crate::mcp::connector_instruction_missing(&flow.goal, &servers) {
+                return Err(NO_CONNECTOR_REQUEST.into());
+            }
+            if crate::mcp::connector_payment_request(&flow.goal, &servers)
+                || crate::mcp::connector_payment_request(&flow.contract.current_request, &servers)
+            {
+                return Err(crate::mcp::PAYMENT.into());
+            }
             crate::mcp::check_binding(&servers, &tool, added_tool.as_ref())?;
             normalized = crate::mcp::validate(&servers, &tool, &Value::Object(normalized))?;
             touch(&mut task, privacy::Share::Connectors);
@@ -3748,6 +3763,9 @@ where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
     flow.check_resume(task, settings)?;
+    if crate::completion::requests_payment(&flow.goal) || crate::completion::requests_payment(&flow.contract.current_request) {
+        return Err(crate::mcp::PAYMENT.into());
+    }
     let locality = state.models.locality(settings);
     let compact = state.models.budget(settings).history_tokens < 4000;
     let allowed = chat_tools(
@@ -3769,6 +3787,16 @@ where
     // what they return.
     // Their values are in the Keychain, so they're only read for a request that names one.
     let servers = if flow.contract.connector_tools.is_empty() { vec![] } else { state.store.lock().unwrap().mcp_servers()? };
+    if !flow.contract.connector_tools.is_empty() {
+        if crate::mcp::connector_instruction_missing(&flow.goal, &servers) {
+            return Err(NO_CONNECTOR_REQUEST.into());
+        }
+        if crate::mcp::connector_payment_request(&flow.goal, &servers)
+            || crate::mcp::connector_payment_request(&flow.contract.current_request, &servers)
+        {
+            return Err(crate::mcp::PAYMENT.into());
+        }
+    }
     if privacy::allows(locality, settings, privacy::Share::Connectors) {
         if let Some(list) = available_definitions.as_array_mut() {
             list.extend(crate::mcp::definitions(&servers, &flow.contract.connector_tools));
