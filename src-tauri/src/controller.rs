@@ -3508,6 +3508,12 @@ fn listed_reply(state: &AppState, task: &TaskRecord) -> Result<Option<crate::tri
         if !listing.emails.iter().any(|email| crate::triage::from_sender(name, &email.sender)) {
             return Ok(None);
         }
+        // Only the name shown matched: the person picks it by number, seeing the address.
+        let email = crate::triage::find(&pick, &listing.emails)?;
+        if !crate::triage::mailbox_matches_name(name, &email.sender) {
+            let address = crate::focus::sender_address(&email.sender).unwrap_or_default();
+            return Err(format!("I found email {} from {address}. Check the address and say which numbered email to reply to.", email.number));
+        }
     }
     crate::triage::find(&pick, &listing.emails).cloned().map(Some)
 }
@@ -5854,6 +5860,34 @@ for line in sys.stdin:
         store.checkpoint(&mut flow, &task).unwrap();
         let error = open_approval_in(&store, &id).unwrap_err();
         assert!(error.contains("already handled"));
+    }
+
+    #[test]
+    fn a_display_name_alone_never_picks_the_email_to_reply_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("data"), dir.path().join("cache"), dir.path().into()).unwrap();
+        let turn = |id: &str, prompt: &str, state: &str| -> TaskRecord {
+            serde_json::from_value(json!({"id":id,"prompt":prompt,"answer":"","state":state,"createdAt":chrono::Utc::now().to_rfc3339(),"sources":[],"files":[]})).unwrap()
+        };
+        let reply = turn("reply", "Reply to Ana saying yes", "running");
+        {
+            let store = state.store.lock().unwrap();
+            store.save_task(&turn("triage", "What needs a reply?", "completed")).unwrap();
+            store.save_task(&reply).unwrap();
+        }
+        let listed = |sender: &str| crate::triage::Listed {
+            number: 1,
+            id: "4821".into(),
+            message_id: "lease-7@example.com".into(),
+            sender: sender.into(),
+            subject: "Lease".into(),
+            received: "2026-10-21 09:00".into(),
+        };
+        crate::triage::save_listing(&state.store.lock().unwrap(), "triage", vec![listed("Ana Silva <offers@deals.example>")]).unwrap();
+        let error = listed_reply(&state, &reply).unwrap_err();
+        assert!(error.contains("from offers@deals.example"), "{error}");
+        crate::triage::save_listing(&state.store.lock().unwrap(), "triage", vec![listed("Ana Silva <ana.silva@example.com>")]).unwrap();
+        assert_eq!(listed_reply(&state, &reply).unwrap().unwrap().id, "4821");
     }
 
     #[test]
