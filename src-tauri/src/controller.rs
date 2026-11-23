@@ -4686,7 +4686,9 @@ where
             }
         }
         let approval = is_action || name == "look_up_online" || connector_write;
-        let effect = (is_action && name != "browse_page") || connector_write;
+        // Every call to a tool the user added is recorded as one that may change something,
+        // sheet or not: Buntini can't tell what it did, so it is never run twice.
+        let effect = (is_action && name != "browse_page") || connector;
         let assistant = assistant_call(&turn.text, turn.raw, &name, if literal_inputs.is_some() {original_call.get("arguments").unwrap_or(&args)} else {&args});
         let id = flow.begin(&name, args.clone(), assistant, effect, approval)?;
         if let Some(fields)=literal_inputs {
@@ -4806,7 +4808,10 @@ where
             match name.as_str() {
                 tool if crate::structured_math::TOOLS.contains(&tool) => crate::structured_math::run(tool,&args),
                 // Marked safe to read by the user: runs now, its reply is untrusted evidence.
-                tool if connector => crate::mcp::read(&servers, tool, args.as_object().unwrap(), cancel.clone()).await,
+                tool if connector => {
+                    let receipt = crate::mcp::execute(&servers, tool, args.as_object().unwrap(), cancel.clone()).await;
+                    Ok(json!({"error":receipt.error,"receipt":receipt}))
+                }
                 "calculate" => crate::calculation::run(&args),
                 "search_files" => {
                     touch(task, privacy::Share::Files);
@@ -4872,6 +4877,12 @@ where
             }
         };
         let (status, evidence) = match result {
+            // Only a receipt that says the tool answered, or that it didn't run, is clear.
+            Ok(value) if connector => match value["receipt"]["outcome"].as_str() {
+                Some("succeeded") => ("succeeded", value),
+                Some("failed") => ("failed", value),
+                _ => ("unknown", value),
+            },
             Ok(value) => ("succeeded", value),
             Err(error) if optional_read => (
                 "cancelled",
@@ -4889,10 +4900,12 @@ where
             return Err("I couldn’t confirm whether that worked. Check the app before asking again; I won’t repeat it.".into());
         }
         if status == "failed" {
+            // A tool the user added says itself whether it ran.
+            if connector {
+                return Err(failure);
+            }
             // The read's own message says what went wrong (access, a timeout) in plain words.
-            // A tool the user added may have done something before it failed.
-            let changed = if crate::mcp::is_tool(&name) { "" } else { " Nothing was changed." };
-            return Err(format!("{failure}{changed} When that’s sorted, press Try again.").trim_start().to_string());
+            return Err(format!("{failure} Nothing was changed. When that’s sorted, press Try again.").trim_start().to_string());
         }
     }
 }

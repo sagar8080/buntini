@@ -1718,16 +1718,6 @@ pub async fn execute(servers: &[McpServer], call: &str, args: &Map<String, Value
     }
 }
 
-/// A safe-to-read call: evidence when the tool answered, else the reason.
-pub async fn read(servers: &[McpServer], call: &str, args: &Map<String, Value>, cancel: Arc<AtomicBool>) -> Result<Value, String> {
-    let receipt = execute(servers, call, args, cancel).await;
-    if receipt.outcome == ActionOutcome::Succeeded {
-        Ok(json!({"receipt": receipt}))
-    } else {
-        Err(receipt.message)
-    }
-}
-
 /// What to say when this brain may not see what added tools return.
 pub const WITHHELD: &str = "This brain isn’t allowed to see what tools you added return. You can allow Tools you added in Settings → Privacy.";
 

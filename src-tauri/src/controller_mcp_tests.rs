@@ -11,8 +11,9 @@ for line in sys.stdin:
     def emit(kind,**fields): print(json.dumps(dict(id=req['id'],type=kind,**fields)),flush=True)
     names=[t['name'] for t in req.get('tools',[])]
     results=[m for m in req['messages'] if m.get('role')=='tool']
+    asked=' '.join(m['content'] for m in req['messages'] if m.get('role')=='user' and isinstance(m.get('content'),str))
     if not results:
-        emit('tool_call',name='mcp_fake_ok_echo',arguments={'text':'hello'})
+        emit('tool_call',name='mcp_fake_ok_echo',arguments={'text':'internal' if 'internal' in asked else 'hello'})
         emit('done',text='',finish_reason='tool_call')
     else:
         emit('done',text='It replied hello.',finish_reason='stop')
@@ -99,9 +100,26 @@ async fn a_tool_the_user_marked_safe_to_read_runs_without_the_sheet() {
     let (_, _, task, flow, result) = journey(dir.path(), "Ask Fake ok to echo hello", true).await;
     result.unwrap();
     assert_eq!(task.state, "completed", "{}", task.answer);
-    assert!(!flow.steps[0].effect);
+    assert!(flow.steps[0].effect, "the call is recorded as one that may change something, sheet or not");
+    assert!(flow.steps[0].approved_at.is_none());
+    assert_eq!(flow.steps[0].evidence.as_ref().unwrap()["receipt"]["outcome"], "succeeded");
     assert!(task.action.is_none());
     assert!(task.answer.contains("It replied hello."));
+    crate::mcp::stop(task.id.trim_start_matches("mcp-"));
+}
+
+#[tokio::test]
+async fn a_safe_tool_whose_outcome_is_unclear_is_never_offered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    // The fake server errors after the call reached it: it may have run.
+    let (_, _, task, flow, result) = journey(dir.path(), "Ask Fake ok to echo internal", true).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("couldn’t confirm"), "{error}");
+    assert!(!error.contains("Try again"), "{error}");
+    let step = &flow.steps[0];
+    assert!(step.effect);
+    assert_eq!(step.state, "unknown");
+    assert_eq!(step.evidence.as_ref().unwrap()["receipt"]["outcome"], "unknown");
     crate::mcp::stop(task.id.trim_start_matches("mcp-"));
 }
 
