@@ -311,10 +311,19 @@ pub async fn save_settings(
 
 pub(crate) async fn save_settings_in(
     state: &AppState,
+    settings: Settings,
+) -> Result<Settings, String> {
+    save_settings_since(state, settings, state.erasures.load(Ordering::SeqCst)).await
+}
+
+/// Saves settings made since Delete everything last ran when `erasures` was read: work that
+/// began before an erase, such as a model download, can't bring back what it removed.
+pub(crate) async fn save_settings_since(
+    state: &AppState,
     mut settings: Settings,
+    erasures: u64,
 ) -> Result<Settings, String> {
     settings.validate()?;
-    let erasures = state.erasures.load(Ordering::SeqCst);
     let _gate = state.config_gate.lock().await;
     // This edit was made before Delete everything ran: saving it would bring back what
     // was erased.

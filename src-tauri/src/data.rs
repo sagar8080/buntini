@@ -265,7 +265,9 @@ where
     state
         .index_cancel
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    crate::local_setup::erase(state);
+    if let Err(error) = crate::local_setup::erase(state) {
+        failures.push(error);
+    }
     if let Err(error) = crate::mail::erase().await {
         failures.push(error);
     }
@@ -484,6 +486,25 @@ mod tests {
         let mut after = state.store.lock().unwrap().settings().unwrap();
         after.user_name = "After".into();
         assert!(crate::controller::save_settings_in(&state, after).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_download_that_began_before_an_erase_cannot_save_its_model_after_it() {
+        let (dir, state) = fixture_state();
+        let began = state.erasures.load(std::sync::atomic::Ordering::SeqCst);
+        // Delete everything runs while the model downloads.
+        state.erasures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let model = dir.path().join("local-brain/model");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(model.join("config.json"), "{}").unwrap();
+        let mut settings = state.store.lock().unwrap().settings().unwrap();
+        settings.model_path = model.to_string_lossy().into();
+        let refused = crate::controller::save_settings_since(&state, settings.clone(), began).await;
+        let error = refused.unwrap_err();
+        assert!(error.contains("erased"), "{error}");
+        assert!(state.store.lock().unwrap().settings().unwrap().model_path.is_empty());
+        let now = state.erasures.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(crate::controller::save_settings_since(&state, settings, now).await.is_ok());
     }
 
     #[tokio::test]
