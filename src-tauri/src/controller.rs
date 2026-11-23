@@ -4414,7 +4414,9 @@ where
         // same grounding check as the final answer, which replaces it when the task ends.
         let stream_answer = !flow.steps.iter().any(|step| step.effect)
             && flow.contract.outcomes.iter().all(|outcome| outcome.kind == "answer" || outcome.status == "complete");
-        let mut gate = if small { crate::completion::StreamGate::new(&flow.contract.current_request, &flow.steps) } else { crate::completion::StreamGate::for_large_brain(&flow.contract.current_request, &flow.steps) };
+        // Buntini's own instructions, which a reply must never read back.
+        let rules = instructions(state, settings, crate::model::backend(settings) == crate::model::Backend::Mlx, "");
+        let mut gate = if small { crate::completion::StreamGate::new(&flow.contract.current_request, &flow.steps) } else { crate::completion::StreamGate::for_large_brain(&flow.contract.current_request, &flow.steps) }.rules(&rules);
         let rust_read = own_read.is_some();
         let patched = bound_task_fields(flow)?;
         let clarified = flow.contract.next_outcome().is_some_and(|o| {
@@ -4576,6 +4578,8 @@ where
             let memories = state.store.lock().unwrap().memories()?.into_iter().map(|memory| memory.fact).collect::<Vec<_>>();
             let known = format!("{}\n{}\n{}", known.join("\n"), flow.context.as_deref().unwrap_or_default(), memories.join("\n"));
             let answer = crate::completion::unknown_personal_fact(&flow.goal, &known, &flow.steps).unwrap_or(answer);
+            // A reply that reads Buntini's own rules back (the screen and memories aside).
+            let answer = if crate::completion::repeats_instructions(&answer, &rules, &flow.goal) { crate::completion::instead_of_instructions(&flow.goal) } else { answer };
             task.answer = if small { flow.contract.validate_answer(&answer, &flow.steps)? } else { flow.contract.validate_large_brain_answer(&answer, &flow.steps)? };
             if flow.steps.iter().any(|step| step.state == "failed") {
                 return Err(format!("Some steps could not be verified. Review their results before relying on this task.\n\n{}", task.answer));

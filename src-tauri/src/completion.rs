@@ -1489,23 +1489,32 @@ pub fn unknown_personal_fact(prompt: &str, known: &str, steps: &[Step]) -> Optio
 
 /// Streams an answer to the window a sentence at a time, each one checked the way the
 /// final answer is: a sentence stating unread calendar, reminder or email facts is never
-/// shown or spoken. After the first such sentence nothing more streams; the checked final
-/// answer replaces what was shown when the task finishes.
+/// shown or spoken, nor is one that reads Buntini's own instructions back. After the first
+/// such sentence nothing more streams; the checked final answer replaces what was shown
+/// when the task finishes.
 pub struct StreamGate {
     large: bool,
     prompt: String,
     steps: Vec<Step>,
+    rules: String,
+    released: String,
     held: String,
     stopped: bool,
 }
 
 impl StreamGate {
     pub fn new(prompt: &str, steps: &[Step]) -> Self {
-        Self { large: false, prompt: prompt.into(), steps: steps.to_vec(), held: String::new(), stopped: false }
+        Self { large: false, prompt: prompt.into(), steps: steps.to_vec(), rules: String::new(), released: String::new(), held: String::new(), stopped: false }
     }
 
     pub fn for_large_brain(prompt: &str, steps: &[Step]) -> Self {
         Self { large: true, ..Self::new(prompt, steps) }
+    }
+
+    /// The instructions a streamed reply must not read back (see `repeats_instructions`).
+    pub fn rules(mut self, instructions: &str) -> Self {
+        self.rules = instructions.into();
+        self
     }
 
     /// The text ready to show after `token` arrives: whole sentences that pass.
@@ -1531,14 +1540,38 @@ impl StreamGate {
     fn release(&mut self, ready: String) -> Option<String> {
         let mut shown = String::new();
         for part in sentences(&ready) {
-            if grounded(&self.prompt, part, &self.steps, self.large) != part {
+            let so_far = format!("{}{shown}{part}", self.released);
+            if grounded(&self.prompt, part, &self.steps, self.large) != part || repeats_instructions(&so_far, &self.rules, &self.prompt) {
                 self.stopped = true;
                 break;
             }
             shown.push_str(part);
         }
+        self.released.push_str(&shown);
         (!shown.is_empty()).then_some(shown)
     }
+}
+
+/// Whether a reply repeats Buntini's own instructions: eight or more words in a row from
+/// them that the user didn't say. Small models sometimes answer a vague "okay" by reading
+/// their rules back. Only the fixed instructions count, never the user's screen, files or
+/// memories, which a reply may rightly quote.
+pub fn repeats_instructions(answer: &str, instructions: &str, prompt: &str) -> bool {
+    const RUN: usize = 8;
+    let words = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let runs = |text: &str| words(text).windows(RUN).map(|run| run.join(" ")).collect::<std::collections::HashSet<_>>();
+    let (rules, asked) = (runs(instructions), runs(prompt));
+    words(answer).windows(RUN).any(|run| {
+        let run = run.join(" ");
+        rules.contains(&run) && !asked.contains(&run)
+    })
+}
+
+/// What to say instead of a reply that repeated the instructions.
+pub fn instead_of_instructions(prompt: &str) -> String {
+    let said = prompt.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let acknowledged = ["ok", "okay", "copy", "got it", "cool", "sure", "alright", "fine", "thanks", "thank you", "k", "yes", "yep"].contains(&said.as_str());
+    if acknowledged { "Okay.".into() } else { "Sorry, I didn’t follow that. What would you like me to do?".into() }
 }
 
 /// Validate a final response, replacing untrusted success narration with actual
@@ -1700,6 +1733,25 @@ pub fn validate_answer(prompt: &str, text: &str, steps: &[Step]) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_that_reads_the_rules_back_is_caught_but_quoting_the_user_is_not() {
+        let rules = "Use only the supplied tools. Not allowed yet: System Settings. If they ask for one of those, say they can allow it in Settings → Apps.";
+        let leak = "Hey Sagar! Here's the information you requested: Not allowed yet: System Settings. If they ask for one of those, say they can allow it in Settings → Apps.";
+        assert!(repeats_instructions(leak, rules, "Copy."));
+        assert!(!repeats_instructions("System Settings isn’t allowed yet. You can allow it in Settings → Apps.", rules, "change my wallpaper"));
+        assert!(!repeats_instructions("Hey Sagar! What can I do for you today?", rules, "Hey Buntini"));
+        // The user's own words, read back, are fine.
+        assert!(!repeats_instructions("You said: if they ask for one of those, say they can allow it.", rules, "Repeat this: if they ask for one of those, say they can allow it."));
+        for mut gate in [StreamGate::new("Copy.", &[]).rules(rules), StreamGate::for_large_brain("Copy.", &[]).rules(rules)] {
+            assert_eq!(gate.push("Hey Sagar! Here's what I have. Not allowed yet: System Settings. ").as_deref(), Some("Hey Sagar! Here's what I have. Not allowed yet: System Settings."));
+            assert_eq!(gate.push("If they ask for one of those, say they can allow it in Settings. "), None, "the run of the rules is held back");
+            assert_eq!(gate.finish(), None);
+        }
+        assert_eq!(instead_of_instructions("Copy."), "Okay.");
+        assert_eq!(instead_of_instructions("okay"), "Okay.");
+        assert_eq!(instead_of_instructions("what's up with my mac"), "Sorry, I didn’t follow that. What would you like me to do?");
+    }
     use serde_json::json;
 
     #[test]
