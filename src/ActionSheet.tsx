@@ -58,7 +58,8 @@ export default function ActionSheet({ proposal, running, error, onCancel, onAllo
         const was = before[field.key] && values[before[field.key]];
         return <label key={field.key}><span>{field.label}</span>
           {was && was !== values[field.key] && <s className="action-was">{shown(was)}</s>}
-          {field.kind === 'long' ? <textarea disabled={running} rows={4} value={values[field.key]} onChange={event => set(field.key, event.target.value)} />
+          {field.key === 'url' ? <textarea className="action-url" disabled={running} rows={5} inputMode="url" spellCheck={false} autoCapitalize="none" value={values[field.key]} onChange={event => set(field.key, event.target.value)} />
+            : field.kind === 'long' ? <textarea disabled={running} rows={4} value={values[field.key]} onChange={event => set(field.key, event.target.value)} />
             : field.kind === 'when' ? <input disabled={running} type="datetime-local" value={toPicker(values[field.key])} onChange={event => set(field.key, fromPicker(event.target.value))} />
             : <input disabled={running} type={field.key === 'minutes' ? 'number' : 'text'} min={field.key === 'minutes' ? 5 : undefined} max={field.key === 'minutes' ? 1440 : undefined} step={field.key === 'minutes' ? 1 : undefined} value={values[field.key]} onChange={event => set(field.key, event.target.value)} placeholder={field.key === 'to' || field.key === 'location' ? t('action.optional') : undefined} />}
           {choices.length > 0 && picker(field.label, choices, field.key)}
