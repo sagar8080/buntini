@@ -263,10 +263,47 @@ pub fn disarmed(payload: &Value) -> Value {
     payload
 }
 
+/// How Buntini connects to the user's own server. One on this Mac or the local network is
+/// reached directly, never through a proxy set for the internet, which would see what's sent
+/// and could answer in the server's place. A `.local` name must also find the local network:
+/// one that resolves to a public address would carry plain http across the internet.
+async fn server_client(base: &str) -> Result<reqwest::ClientBuilder, String> {
+    let url = reqwest::Url::parse(base).map_err(|_| "That doesn’t look like a server address.".to_string())?;
+    let host = url.host_str().ok_or("That doesn’t look like a server address.")?.to_lowercase();
+    let builder = crate::web::private_client_builder().https_only(url.scheme() == "https");
+    if host_ip(&url).is_some() {
+        return Ok(if host_is_local(&url) { builder.no_proxy() } else { builder });
+    }
+    if host == "localhost" || host.ends_with(".localhost") {
+        return Ok(builder.no_proxy().resolve(&host, std::net::SocketAddr::from(([127, 0, 0, 1], 0))));
+    }
+    if host.ends_with(".local") {
+        let port = url.port_or_known_default().unwrap_or(80);
+        let addresses: Vec<std::net::SocketAddr> = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host.as_str(), port)))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or("Couldn’t find that server on your network. Check that it’s running and the address is right.")?
+            .collect();
+        if !all_local(&addresses) {
+            return Err("That name doesn’t lead to a server on your network. Use an https address.".into());
+        }
+        return Ok(builder.no_proxy().resolve_to_addrs(&host, &addresses));
+    }
+    if url.scheme() == "http" {
+        return Err("A server outside your network needs an https address.".into());
+    }
+    Ok(builder)
+}
+
+fn all_local(addresses: &[std::net::SocketAddr]) -> bool {
+    !addresses.is_empty() && addresses.iter().all(|address| !crate::research::is_public_ip(address.ip()))
+}
+
 /// The models a server offers.
 pub async fn server_models(base: &str, key: &str) -> Result<Vec<String>, String> {
-    let client = crate::web::private_client_builder()
-        .https_only(false)
+    let client = server_client(base)
+        .await?
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| "Cannot prepare a connection.".to_string())?;
@@ -281,7 +318,7 @@ pub async fn server_models(base: &str, key: &str) -> Result<Vec<String>, String>
     if !response.status().is_success() {
         return Err("That address answered, but not like an AI server.".into());
     }
-    let listed: Value = response.json().await.map_err(|_| "That address answered, but not like an AI server.".to_string())?;
+    let listed = crate::integrations::json_response(Ok(response), "That server", 1_048_576).await.map_err(|_| "That address answered, but not like an AI server.".to_string())?;
     let models: Vec<String> = listed["data"].as_array().into_iter().flatten().filter_map(|model| model["id"].as_str()).filter(|id| model_valid(id)).map(str::to_string).collect();
     if models.is_empty() {
         return Err("That server has no models yet.".into());
@@ -1348,8 +1385,11 @@ where
         request = for_server(request, base, key, hosted.is_some());
     }
     // A big model on the user's own machine can take minutes to load before its first word.
-    let client = crate::web::private_client_builder()
-        .https_only(server.is_none())
+    let builder = match server {
+        Some(base) => server_client(base).await.map_err(Failure::Rejected)?,
+        None => crate::web::private_client_builder(),
+    };
+    let client = builder
         .read_timeout(Duration::from_secs(if server.is_some() { 170 } else { 60 }))
         .build()
         .map_err(|_| Failure::Rejected("Cannot prepare a secure connection.".into()))?;
@@ -1558,6 +1598,35 @@ mod tests {
         let (turn, _) = generate(provider("custom").unwrap(), "m", "", &server_payload(), Some(&base), Arc::new(AtomicBool::new(false)), |_| {}).await.ok().unwrap();
         assert_eq!(turn.text, "Hello");
         assert!(!seen.lock().unwrap()[1].contains("\"tools\""));
+    }
+
+    #[tokio::test]
+    async fn own_servers_are_reached_directly_never_through_a_proxy() {
+        // A client that may use a proxy lists the system's among its proxies.
+        let proxied = |client: reqwest::ClientBuilder| format!("{:?}", client.build().unwrap()).contains("proxies");
+        for base in ["http://127.0.0.1:11434/v1", "http://[::1]:1234/v1", "http://192.168.1.20:8080/v1", "http://ollama.localhost:11434/v1", "https://10.0.0.2/v1"] {
+            assert!(!proxied(server_client(base).await.unwrap()), "{base}");
+        }
+        assert!(proxied(server_client("https://models.example.com/v1").await.unwrap()));
+        assert!(server_client("http://models.example.com/v1").await.is_err());
+    }
+
+    #[test]
+    fn a_local_name_must_lead_to_the_local_network() {
+        let at = |address: &str| address.parse::<std::net::SocketAddr>().unwrap();
+        assert!(all_local(&[at("192.168.1.20:80"), at("[fe80::1]:80")]));
+        assert!(!all_local(&[]));
+        assert!(!all_local(&[at("8.8.8.8:80")]));
+        assert!(!all_local(&[at("192.168.1.20:80"), at("93.184.216.34:80")]));
+    }
+
+    #[tokio::test]
+    async fn a_model_list_past_one_megabyte_is_refused() {
+        let huge = format!("{{\"data\":[{{\"id\":\"{}\"}}]}}", "m".repeat(1_100_000));
+        let (base, _) = fake_server(vec![(200, huge)]).await;
+        assert!(server_models(&base, "").await.is_err());
+        let (base, _) = fake_server(vec![(200, r#"{"data":[{"id":"llama3.2:latest"}]}"#.into())]).await;
+        assert_eq!(server_models(&base, "").await.unwrap(), vec!["llama3.2:latest".to_string()]);
     }
 
     #[tokio::test]
