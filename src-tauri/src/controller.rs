@@ -397,6 +397,10 @@ fn execution_policy_changed(previous: &Settings, next: &Settings) -> bool {
         || previous.pet_awareness != next.pet_awareness
         || previous.cloud_provider != next.cloud_provider
         || previous.cloud_model != next.cloud_model
+        // Your server's address, and whether it only runs on this Mac, decide where a task's
+        // context goes and what it may include.
+        || previous.cloud_url != next.cloud_url
+        || previous.cloud_on_this_mac != next.cloud_on_this_mac
         || previous.cloud_budget_usd != next.cloud_budget_usd
         || previous.cloud_input_price != next.cloud_input_price
         || previous.cloud_output_price != next.cloud_output_price
@@ -5860,6 +5864,8 @@ for line in sys.stdin:
             |s: &mut Settings| s.external_shares.push("mail".into()),
             |s: &mut Settings| s.cloud_provider = "openai".into(),
             |s: &mut Settings| s.cloud_model = "another-model".into(),
+            |s: &mut Settings| s.cloud_url = "http://192.168.1.20:11434".into(),
+            |s: &mut Settings| s.cloud_on_this_mac = true,
             |s: &mut Settings| s.cloud_budget_usd = 0.01,
             |s: &mut Settings| s.cloud_input_price = 100.0,
             |s: &mut Settings| s.free_tier_only = false,
