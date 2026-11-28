@@ -29,8 +29,14 @@ pub struct Account {
 
 /// The token and the app's own registration on the server, kept together in the Keychain.
 #[derive(Serialize, Deserialize)]
-struct Secret {
+struct BoundCredentials {
     account: Account,
+    #[serde(flatten)]
+    credentials: Credentials,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Credentials {
     token: String,
     client_id: String,
     client_secret: String,
@@ -143,13 +149,19 @@ pub fn account() -> Option<Account> {
     (server_name(&account.server).ok().as_ref() == Some(&account.server)).then_some(account)
 }
 
-fn bound_secret(text: &str, account: &Account) -> Option<Secret> {
-    let secret: Secret = serde_json::from_str(text).ok()?;
-    (secret.account == *account && server_name(&account.server).ok().as_ref() == Some(&account.server)).then_some(secret)
+fn bound_secret(text: &str, account: &Account) -> Option<Credentials> {
+    let saved: BoundCredentials = serde_json::from_str(text).ok()?;
+    (saved.account == *account && server_name(&account.server).ok().as_ref() == Some(&account.server)).then_some(saved.credentials)
 }
 
-fn secret(account: &Account) -> Option<Secret> {
+fn secret(account: &Account) -> Option<Credentials> {
     bound_secret(&crate::web::credential(KEYCHAIN_ID).ok()?, account)
+}
+
+fn signed_in_credentials() -> Option<(Account, Credentials)> {
+    let account = account()?;
+    let credentials = secret(&account)?;
+    Some((account, credentials))
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -223,7 +235,7 @@ pub async fn sign_in(server: &str) -> Result<Account, String> {
     let username = me.get("acct").and_then(Value::as_str).filter(|name| !name.is_empty())
         .ok_or("The server didn't identify the signed-in account.")?;
     let account = Account { handle: format!("@{username}@{server}"), server };
-    let credentials = Secret { account: account.clone(), token, client_id, client_secret };
+    let credentials = BoundCredentials { account: account.clone(), credentials: Credentials { token, client_id, client_secret } };
     let encoded = serde_json::to_string(&credentials).map_err(|error| error.to_string())?;
     let path = account_path().ok_or("Buntini is still starting.")?;
     let mut current = session();
@@ -251,11 +263,11 @@ pub(crate) fn erase(data: &Path, clear_key: impl FnOnce(&str) -> Result<(), Stri
 }
 
 pub async fn sign_out() -> Result<(), String> {
-    let credentials = account().and_then(|account| secret(&account));
+    let signed_in = signed_in_credentials();
     erase(&data_dir().ok_or("Buntini is still starting.")?, |id| crate::web::set_credential(id, ""))?;
     crate::island::refresh();
-    if let (Some(secret), Ok(http)) = (credentials, client()) {
-        let _ = http.post(format!("https://{}/oauth/revoke", secret.account.server))
+    if let (Some((account, secret)), Ok(http)) = (signed_in, client()) {
+        let _ = http.post(format!("https://{}/oauth/revoke", account.server))
             .form(&[("client_id", secret.client_id.as_str()), ("client_secret", secret.client_secret.as_str()), ("token", secret.token.as_str())])
             .send().await;
     }
@@ -263,15 +275,15 @@ pub async fn sign_out() -> Result<(), String> {
 }
 
 /// The unread mentions now: those after the server's "read up to here" for notifications.
-async fn fetch(secret: &Secret) -> Result<Mentions, String> {
-    let base = format!("https://{}", secret.account.server);
+async fn fetch(account: &Account, token: &str) -> Result<Mentions, String> {
+    let base = format!("https://{}", account.server);
     let http = client()?;
-    let markers: Value = http.get(format!("{base}/api/v1/markers")).query(&[("timeline[]", "notifications")]).bearer_auth(&secret.token).send().await.map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
+    let markers: Value = http.get(format!("{base}/api/v1/markers")).query(&[("timeline[]", "notifications")]).bearer_auth(token).send().await.map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
     let mut query = vec![("types[]", "mention".to_string()), ("limit", "40".to_string())];
     if let Some(last) = markers.pointer("/notifications/last_read_id").and_then(Value::as_str) {
         query.push(("since_id", last.to_string()));
     }
-    let notifications: Value = http.get(format!("{base}/api/v1/notifications")).query(&query).bearer_auth(&secret.token).send().await.map_err(|error| error.to_string())?.error_for_status().map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
+    let notifications: Value = http.get(format!("{base}/api/v1/notifications")).query(&query).bearer_auth(token).send().await.map_err(|error| error.to_string())?.error_for_status().map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
     Ok(read_mentions(&notifications))
 }
 
@@ -281,8 +293,8 @@ pub fn start() {
         loop {
             if !crate::media::screen_away() {
                 let generation = session().generation;
-                if let Some(secret) = account().and_then(|account| secret(&account)) {
-                    if let Ok(found) = fetch(&secret).await {
+                if let Some((account, credentials)) = signed_in_credentials() {
+                    if let Ok(found) = fetch(&account, &credentials.token).await {
                         let mut current = session();
                         if current.generation == generation && current.mentions != found {
                             current.mentions = found;
@@ -319,7 +331,7 @@ pub async fn post(text: &str, reviewed: &Account) -> Result<(), String> {
         return Err("A post is 1 to 500 characters.".into());
     }
     let response = client()?
-        .post(format!("https://{}/api/v1/statuses", secret.account.server))
+        .post(format!("https://{}/api/v1/statuses", account.server))
         .bearer_auth(&secret.token)
         .header("Idempotency-Key", crate::chatgpt::random(16)?)
         .json(&json!({ "status": text }))
@@ -357,7 +369,10 @@ mod tests {
     fn credentials_only_match_the_verified_server_and_account() {
         let account = Account { server: "social.example".into(), handle: "@ana@social.example".into() };
         let saved = json!({"account":account, "token":"fixture", "client_id":"id", "client_secret":"fixture"}).to_string();
-        assert!(bound_secret(&saved, &account).is_some());
+        let credentials = bound_secret(&saved, &account).unwrap();
+        assert_eq!(credentials.token, "fixture");
+        let encoded = serde_json::to_value(BoundCredentials { account: account.clone(), credentials }).unwrap();
+        assert_eq!(encoded, serde_json::from_str::<Value>(&saved).unwrap());
         let changed = Account { server: "second.example".into(), ..account.clone() };
         assert!(bound_secret(&saved, &changed).is_none());
         let other_user = Account { handle: "@sam@social.example".into(), ..account.clone() };
