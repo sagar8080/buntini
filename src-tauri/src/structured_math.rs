@@ -437,6 +437,48 @@ fn scale(args: &Value) -> Result<(Value, String), String> {
     ))
 }
 
+/// Bind an unambiguous serving ratio and quantity-first ingredient list before the
+/// model has to translate it into the scale tool's three-column wire format.
+pub(crate) fn supplied_quantities(request: &str) -> Option<Value> {
+    let (head, body) = request.split_once(':')?;
+    let head = crate::completion::unquoted(head);
+    let words: Vec<_> = head.split_whitespace().collect();
+    if !words.contains(&"scale") { return None; }
+    let start = words.iter().position(|word| *word == "from")? + 1;
+    let from = numeric(words.get(start)?, false).ok()?;
+    let mut tail = &words[start + 1..];
+    if matches!(tail.first(), Some(&"servings" | &"serving" | &"portions" | &"portion")) { tail = &tail[1..]; }
+    let ["to", count, ..] = tail else { return None; };
+    let to = numeric(count, false).ok()?;
+    let body = body.trim().trim_end_matches('.');
+    let (list, format_request) = body.split_once(". ").unwrap_or((body, ""));
+    // Leave mixed instructions to the normal planner. Only formatting may follow the list.
+    for directive in format_request.to_ascii_lowercase().split(" and ") {
+        if matches!(directive, "" | "preserve the units" | "keep the units" | "use the same units") { continue; }
+        let how_many = directive.strip_prefix("list ")?.strip_suffix(" ingredients")?;
+        if !how_many.split_whitespace().all(|word| ["exactly", "only", "these", "the", "original"].contains(&word)
+            || crate::literals::count(word).is_some())
+        { return None; }
+    }
+    let mut items = Vec::new();
+    for entry in list.split([',', ';', '\n']) {
+        let entry = entry.trim().trim_start_matches("and ");
+        let end = entry.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+        let amount = &entry[..end];
+        numeric(amount, false).ok()?;
+        let rest = entry[end..].trim();
+        if !rest.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '’' | '\'')) { return None; }
+        let (first, remaining) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let units = ["g", "kg", "mg", "ml", "l", "oz", "lb", "lbs", "gram", "grams", "kilogram", "kilograms", "liter", "liters", "litre", "litres", "ounce", "ounces", "pound", "pounds", "cup", "cups", "tsp", "tbsp", "teaspoon", "teaspoons", "tablespoon", "tablespoons"];
+        let (unit, name) = if units.contains(&first.to_ascii_lowercase().as_str()) { (first, remaining.trim()) } else { ("", rest) };
+        if name.is_empty() { return None; }
+        items.push(format!("{name}|{amount}|{unit}"));
+    }
+    let args = json!({"from_servings":from, "to_servings":to, "items":items});
+    scale(&args).ok()?;
+    Some(args)
+}
+
 /// Copy an explicit, self-contained RAM and price comparison into the fixed
 /// operation. Every option must supply both fields in the same units.
 pub(crate) fn supplied_offers(request: &str) -> Option<Value> {

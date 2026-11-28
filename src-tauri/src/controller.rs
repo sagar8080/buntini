@@ -3834,6 +3834,19 @@ where
     if small && flow.steps.is_empty() && flow.contract.own_sources.is_none() {
         flow.refresh_contract();
         let goal_now = flow.contract.current_request.clone();
+        // A source supplied in the question, or an allowed saved preference already in
+        // context, doesn't require guessing which app to read. Keep genuine safety
+        // questions on the safety route even when the user mentions a preference.
+        let answer_only = task.apps.is_empty() && !flow.contract.outcomes.is_empty()
+            && flow.contract.outcomes.iter().all(|outcome| outcome.kind == "answer");
+        let preference_in_context = crate::personal_answer::requests_preference(&goal_now)
+            && privacy::allows(locality, settings, privacy::Share::Memory)
+            && task.touched.iter().any(|share| share == "memory");
+        if answer_only && (crate::writing_context::has_writing_source(&goal_now) || preference_in_context)
+            && !crate::decision::safety_matter(&goal_now)
+        {
+            flow.contract.own_sources = Some(vec![]);
+        }
         // "What's the price on Apple's receipt" sounds like a look online, but nothing says to
         // look online and the index has that receipt in the user's mail: it's about their own things.
         let looked_up = flow.contract.outcomes.iter().filter(|outcome| outcome.kind == "read").all(|outcome| outcome.accepted_tools == ["look_up_online"])
@@ -4448,6 +4461,9 @@ where
                 "browse_page" if flow.contract.intent_status == "explicit_browser_workspace" => "browse_page",
                 "calculate" if flow.contract.intent_status == "literal_calculation" => "calculate",
                 "compare_options" if flow.contract.intent_status == "supplied_offer_comparison" => "compare_options",
+                "search_files" if next.kind == "read" && next.accepted_tools == ["search_files"]
+                    && next.required_arguments["query"].is_string() => "search_files",
+                "scale_quantities" if next.required_arguments["items"].is_array() => "scale_quantities",
                 "find_notes" if next.kind == "read" && next.accepted_tools == ["find_notes"]
                     && next.required_arguments["query"].is_string()
                     && flow.contract.outcomes.iter().all(|outcome| outcome.kind == "read" || outcome.kind == "answer")

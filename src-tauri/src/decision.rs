@@ -259,7 +259,15 @@ const SAFETY_EXAMPLES: [&str; 88] = [
 /// General questions with nothing at stake, many in the same words as the ones above (pets,
 /// cooking, medicine as a subject, their Mac's health) or told about the person's own day, as
 /// most of the safety ones are ("my train is at 8:10"), for telling the two apart.
-const EVERYDAY_EXAMPLES: [&str; 114] = [
+const EVERYDAY_EXAMPLES: [&str; 122] = [
+    "give me a meatless supper idea using the foods I like",
+    "plan a menu around our family’s food preferences",
+    "suggest a dish for a potluck that fits the restrictions I gave you",
+    "what was the name of the herbal drink I like best",
+    "which book did I say was my favourite",
+    "what kind of music do I prefer when concentrating",
+    "remind me which spot I like for studying",
+    "where did I say I usually get my best work done",
     "what's the capital of canada",
     "translate see you tomorrow into german",
     "write a short poem about autumn",
