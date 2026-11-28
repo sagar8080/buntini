@@ -464,6 +464,7 @@
   "intents.minutes": "分",
   "intents.keepAwake": "Macをスリープさせない",
   "assistants.use": "{name}がBuntiniを使おうとしています",
+  "assistants.share": "「{data}」を、{name} と名乗るローカルクライアントと共有しますか？",
   "assistants.reminder": "リマインダー「{title}」を追加",
   "mastodon.post": "「{text}」を投稿",
   "island.power.onBattery": "バッテリー駆動 · {percent}%",

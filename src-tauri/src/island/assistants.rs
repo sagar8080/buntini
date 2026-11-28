@@ -4,7 +4,7 @@
 //!
 //! The first time an assistant calls a tool, the island asks whether it may use Buntini, and
 //! Settings → Apps lists it to switch off later. Every change it asks for waits for Allow in the
-//! island, whatever it says. Reads give only what Settings → Privacy lets external brains see.
+//! island. Each private read needs its own approval and the current external sharing permission.
 //! What an assistant sends is data to Buntini, never instructions.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -273,6 +273,34 @@ fn shared(share: Share) -> Result<(), String> {
     }
 }
 
+/// The MCP client name is self-reported. A saved name can never authorize a
+/// private read on its own. Check the current grants again after the review.
+async fn review_private_read(
+    check_grants: impl Fn() -> Result<(), String>,
+    review: impl std::future::Future<Output = bool>,
+) -> Result<(), String> {
+    check_grants()?;
+    if !review.await {
+        return Err("The person didn't allow sharing this information.".into());
+    }
+    check_grants()
+}
+
+async fn approve_read(client: &str, share: Share) -> Result<(), String> {
+    let category = crate::i18n::t(&format!("settings.privacy.share.{}", share.id()));
+    let question = tf("assistants.share", &[("data", &category), ("name", &client)]);
+    let heading = crate::i18n::t("settings.assistants.title");
+    review_private_read(
+        || {
+            if decisions().get(client) != Some(&true) {
+                return Err("The assistant's access is off.".into());
+            }
+            shared(share)
+        },
+        ask(&heading, question),
+    ).await
+}
+
 /// Today's events and reminders as lines.
 pub fn today_lines(events: &[crate::apps::Event], reminders: &[crate::apps::Reminder]) -> String {
     let mut lines = Vec::new();
@@ -303,12 +331,12 @@ pub fn today_lines(events: &[crate::apps::Event], reminders: &[crate::apps::Remi
 async fn call(name: &str, arguments: &Map<String, Value>, client: &str) -> Result<String, String> {
     match name {
         "today" => {
-            shared(Share::Calendar)?;
+            approve_read(client, Share::Calendar).await?;
             let (events, reminders) = super::upcoming::today().ok_or("Buntini hasn't read the calendar yet: it reads it while heads-ups are on.")?;
             Ok(today_lines(&events, &reminders))
         }
         "now_playing" => {
-            shared(Share::Music)?;
+            approve_read(client, Share::Music).await?;
             Ok(match crate::media::playing_now() {
                 Some((app, title, artist, playing)) => format!("{} {title}{} in {app}", if playing { "Playing" } else { "Paused:" }, artist.map(|artist| format!(" by {artist}")).unwrap_or_default()),
                 None => "Nothing is playing.".into(),
@@ -380,7 +408,9 @@ pub async fn respond(message: &Value, client: &mut Option<String>) -> Option<Val
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
             let arguments = params.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
-            let who = client.clone().unwrap_or_else(|| display_name(""));
+            let Some(who) = client.clone() else {
+                return id.map(|id| json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Initialize the connection before calling a tool."}}));
+            };
             Ok(text(match decisions().get(&who).copied() {
                 Some(false) => Err(format!("The person hasn't let {who} use Buntini.")),
                 Some(true) => call(&name, &arguments, &who).await,
@@ -481,6 +511,18 @@ mod tests {
         assert_eq!(display_name("my-agent\u{7}"), "my-agent");
         assert_eq!(display_name(""), "An assistant");
         assert_eq!(display_name(&"x".repeat(80)).chars().count(), 40);
+    }
+
+    #[tokio::test]
+    async fn each_private_read_needs_consent_and_current_grants() {
+        use std::cell::Cell;
+        let granted = Cell::new(true);
+        let check = || if granted.get() { Ok(()) } else { Err("revoked".to_string()) };
+        assert!(review_private_read(check, async { true }).await.is_ok());
+        assert!(review_private_read(check, async { false }).await.is_err());
+        let revoked_during_review = async { granted.set(false); true };
+        assert!(review_private_read(check, revoked_during_review).await.is_err());
+        assert!(review_private_read(check, async { panic!("a disabled share must not prompt") }).await.is_err());
     }
 
     #[test]

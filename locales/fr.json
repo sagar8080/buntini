@@ -468,6 +468,7 @@
   "intents.minutes": "Minutes",
   "intents.keepAwake": "Garder le Mac éveillé",
   "assistants.use": "{name} souhaite utiliser Buntini",
+  "assistants.share": "Partager « {data} » avec un client local qui se présente sous le nom de {name} ?",
   "assistants.reminder": "Ajouter le rappel « {title} »",
   "mastodon.post": "Publier « {text} »",
   "island.power.onBattery": "Sur batterie · {percent} %",

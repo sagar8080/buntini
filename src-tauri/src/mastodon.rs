@@ -4,7 +4,7 @@
 //! on 127.0.0.1 for the callback, exchanges the code with PKCE and keeps the token in the
 //! Keychain. Only the server's name and the account's handle are kept in a file. Buntini never
 //! marks anything read or posts anything the person didn't allow.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -30,6 +30,7 @@ pub struct Account {
 /// The token and the app's own registration on the server, kept together in the Keychain.
 #[derive(Serialize, Deserialize)]
 struct Secret {
+    account: Account,
     token: String,
     client_id: String,
     client_secret: String,
@@ -43,10 +44,32 @@ pub struct Mentions {
     pub newest: Option<String>,
 }
 
-static MENTIONS: Mutex<Mentions> = Mutex::new(Mentions { count: 0, newest: None });
+#[derive(Default)]
+struct Session {
+    generation: u64,
+    mentions: Mentions,
+}
 
-fn mentions() -> MutexGuard<'static, Mentions> {
-    MENTIONS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+impl Session {
+    fn invalidate(&mut self) -> u64 {
+        self.generation += 1;
+        self.mentions = Mentions::default();
+        self.generation
+    }
+
+    fn check(&self, generation: u64) -> Result<(), String> {
+        if self.generation == generation {
+            Ok(())
+        } else {
+            Err("The Mastodon account changed. Sign in again.".into())
+        }
+    }
+}
+
+static SESSION: std::sync::LazyLock<Mutex<Session>> = std::sync::LazyLock::new(Mutex::default);
+
+fn session() -> MutexGuard<'static, Session> {
+    SESSION.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// "mastodon.social" from what was typed: an address or a name, without a path.
@@ -116,25 +139,36 @@ fn account_path() -> Option<PathBuf> {
 
 /// Who's signed in, if anyone.
 pub fn account() -> Option<Account> {
-    account_path().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    let account: Account = serde_json::from_slice(&std::fs::read(account_path()?).ok()?).ok()?;
+    (server_name(&account.server).ok().as_ref() == Some(&account.server)).then_some(account)
 }
 
-fn secret() -> Option<Secret> {
-    crate::web::credential(KEYCHAIN_ID).ok().and_then(|text| serde_json::from_str(&text).ok())
+fn bound_secret(text: &str, account: &Account) -> Option<Secret> {
+    let secret: Secret = serde_json::from_str(text).ok()?;
+    (secret.account == *account && server_name(&account.server).ok().as_ref() == Some(&account.server)).then_some(secret)
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent(concat!("Buntini/", env!("CARGO_PKG_VERSION"))).build().unwrap_or_default()
+fn secret(account: &Account) -> Option<Secret> {
+    bound_secret(&crate::web::credential(KEYCHAIN_ID).ok()?, account)
+}
+
+fn client() -> Result<reqwest::Client, String> {
+    crate::web::private_client_builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(concat!("Buntini/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 /// Signs in on `server` through the browser and keeps the token. Answers with the handle.
 pub async fn sign_in(server: &str) -> Result<Account, String> {
     let server = server_name(server)?;
+    let generation = session().invalidate();
     let base = format!("https://{server}");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|_| "Couldn’t get ready for the sign-in.".to_string())?;
     let port = listener.local_addr().map_err(|error| error.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}{}", crate::chatgpt::CALLBACK_PATH);
-    let http = client();
+    let http = client()?;
     let app: Value = http
         .post(format!("{base}/api/v1/apps"))
         .form(&[("client_name", "Buntini"), ("redirect_uris", redirect.as_str()), ("scopes", SCOPES)])
@@ -182,38 +216,56 @@ pub async fn sign_in(server: &str) -> Result<Account, String> {
         .await
         .map_err(|_| "The server’s answer didn’t read.".to_string())?;
     let token = token.get("access_token").and_then(Value::as_str).ok_or("The server didn’t give a token.")?.to_string();
-    let me: Value = http.get(format!("{base}/api/v1/accounts/verify_credentials")).bearer_auth(&token).send().await.map_err(|_| format!("Couldn’t reach {server}."))?.json().await.map_err(|_| "The account didn’t read.".to_string())?;
-    let handle = format!("@{}@{server}", me.get("acct").and_then(Value::as_str).unwrap_or("you"));
-    let secret = serde_json::to_string(&Secret { token, client_id, client_secret }).map_err(|error| error.to_string())?;
-    crate::web::set_credential(KEYCHAIN_ID, &secret)?;
-    let account = Account { server, handle };
+    let me: Value = http.get(format!("{base}/api/v1/accounts/verify_credentials")).bearer_auth(&token)
+        .send().await.map_err(|_| format!("Couldn’t reach {server}."))?
+        .error_for_status().map_err(|_| "The server couldn't verify your account.")?
+        .json().await.map_err(|_| "The account didn’t read.")?;
+    let username = me.get("acct").and_then(Value::as_str).filter(|name| !name.is_empty())
+        .ok_or("The server didn't identify the signed-in account.")?;
+    let account = Account { handle: format!("@{username}@{server}"), server };
+    let credentials = Secret { account: account.clone(), token, client_id, client_secret };
+    let encoded = serde_json::to_string(&credentials).map_err(|error| error.to_string())?;
     let path = account_path().ok_or("Buntini is still starting.")?;
-    std::fs::write(path, serde_json::to_vec(&account).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let mut current = session();
+    current.check(generation)?;
+    crate::web::set_credential(KEYCHAIN_ID, &encoded)?;
+    if let Err(error) = std::fs::write(path, serde_json::to_vec(&account).map_err(|error| error.to_string())?) {
+        crate::web::set_credential(KEYCHAIN_ID, "")?;
+        return Err(error.to_string());
+    }
+    current.invalidate();
     Ok(account)
 }
 
-/// Signs out: the token is given back to the server and forgotten here.
+/// Clear local state even if the remote server is unavailable. Invalidate pending
+/// sign-ins and mention fetches before releasing the session lock.
+pub(crate) fn erase(data: &Path, clear_key: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
+    let mut current = session();
+    current.invalidate();
+    let cleared = clear_key(KEYCHAIN_ID);
+    let removed = match std::fs::remove_file(data.join("mastodon.json")) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    };
+    cleared.and(removed)
+}
+
 pub async fn sign_out() -> Result<(), String> {
-    if let (Some(account), Some(secret)) = (account(), secret()) {
-        let _ = client()
-            .post(format!("https://{}/oauth/revoke", account.server))
-            .form(&[("client_id", secret.client_id.as_str()), ("client_secret", secret.client_secret.as_str()), ("token", secret.token.as_str())])
-            .send()
-            .await;
-    }
-    crate::web::set_credential(KEYCHAIN_ID, "")?;
-    if let Some(path) = account_path() {
-        let _ = std::fs::remove_file(path);
-    }
-    *mentions() = Mentions::default();
+    let credentials = account().and_then(|account| secret(&account));
+    erase(&data_dir().ok_or("Buntini is still starting.")?, |id| crate::web::set_credential(id, ""))?;
     crate::island::refresh();
+    if let (Some(secret), Ok(http)) = (credentials, client()) {
+        let _ = http.post(format!("https://{}/oauth/revoke", secret.account.server))
+            .form(&[("client_id", secret.client_id.as_str()), ("client_secret", secret.client_secret.as_str()), ("token", secret.token.as_str())])
+            .send().await;
+    }
     Ok(())
 }
 
 /// The unread mentions now: those after the server's "read up to here" for notifications.
-async fn fetch(account: &Account, secret: &Secret) -> Result<Mentions, String> {
-    let base = format!("https://{}", account.server);
-    let http = client();
+async fn fetch(secret: &Secret) -> Result<Mentions, String> {
+    let base = format!("https://{}", secret.account.server);
+    let http = client()?;
     let markers: Value = http.get(format!("{base}/api/v1/markers")).query(&[("timeline[]", "notifications")]).bearer_auth(&secret.token).send().await.map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
     let mut query = vec![("types[]", "mention".to_string()), ("limit", "40".to_string())];
     if let Some(last) = markers.pointer("/notifications/last_read_id").and_then(Value::as_str) {
@@ -228,11 +280,13 @@ pub fn start() {
     tauri::async_runtime::spawn(async {
         loop {
             if !crate::media::screen_away() {
-                if let (Some(account), Some(secret)) = (account(), secret()) {
-                    if let Ok(found) = fetch(&account, &secret).await {
-                        let changed = *mentions() != found;
-                        if changed {
-                            *mentions() = found;
+                let generation = session().generation;
+                if let Some(secret) = account().and_then(|account| secret(&account)) {
+                    if let Ok(found) = fetch(&secret).await {
+                        let mut current = session();
+                        if current.generation == generation && current.mentions != found {
+                            current.mentions = found;
+                            drop(current);
                             crate::island::refresh();
                         }
                     }
@@ -246,7 +300,7 @@ pub fn start() {
 /// The unread mentions for the island: the count, and the newest.
 pub fn unread() -> Option<Mentions> {
     account()?;
-    Some(mentions().clone()).filter(|found| found.count > 0)
+    Some(session().mentions.clone()).filter(|found| found.count > 0)
 }
 
 /// The notifications page, in the browser.
@@ -257,22 +311,24 @@ pub fn open() {
 }
 
 /// Posts `text` as the signed-in account. Call only after the person allowed it.
-pub async fn post(text: &str) -> Result<(), String> {
-    let (account, secret) = (account().ok_or("Not signed in to Mastodon.")?, secret().ok_or("Not signed in to Mastodon.")?);
+pub async fn post(text: &str, reviewed: &Account) -> Result<(), String> {
+    let account = account().filter(|account| account == reviewed).ok_or("The Mastodon account changed.")?;
+    let secret = secret(&account).ok_or("Sign in to Mastodon again.")?;
     let text = text.trim();
     if text.is_empty() || text.chars().count() > LONGEST_POST {
         return Err("A post is 1 to 500 characters.".into());
     }
-    client()
-        .post(format!("https://{}/api/v1/statuses", account.server))
+    let response = client()?
+        .post(format!("https://{}/api/v1/statuses", secret.account.server))
         .bearer_auth(&secret.token)
         .header("Idempotency-Key", crate::chatgpt::random(16)?)
         .json(&json!({ "status": text }))
         .send()
         .await
-        .map_err(|_| format!("Couldn’t reach {}.", account.server))?
-        .error_for_status()
-        .map_err(|_| "The server didn’t take the post.".to_string())?;
+        .map_err(|_| format!("Couldn’t reach {}.", account.server))?;
+    if !response.status().is_success() {
+        return Err("The server didn’t take the post.".into());
+    }
     Ok(())
 }
 
@@ -296,6 +352,27 @@ pub async fn mastodon_sign_out() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_only_match_the_verified_server_and_account() {
+        let account = Account { server: "social.example".into(), handle: "@ana@social.example".into() };
+        let saved = json!({"account":account, "token":"fixture", "client_id":"id", "client_secret":"fixture"}).to_string();
+        assert!(bound_secret(&saved, &account).is_some());
+        let changed = Account { server: "second.example".into(), ..account.clone() };
+        assert!(bound_secret(&saved, &changed).is_none());
+        let other_user = Account { handle: "@sam@social.example".into(), ..account.clone() };
+        assert!(bound_secret(&saved, &other_user).is_none());
+        assert!(bound_secret(r#"{"token":"legacy","client_id":"id","client_secret":"fixture"}"#, &account).is_none());
+    }
+
+    #[test]
+    fn an_interrupted_sign_in_cannot_restore_an_erased_session() {
+        let mut session = Session::default();
+        let started = session.invalidate();
+        assert!(session.check(started).is_ok());
+        session.invalidate();
+        assert!(session.check(started).is_err());
+    }
 
     #[test]
     fn a_server_is_read_from_what_people_type() {

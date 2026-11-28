@@ -464,6 +464,7 @@
   "intents.minutes": "分钟",
   "intents.keepAwake": "让 Mac 保持唤醒",
   "assistants.use": "{name} 想使用 Buntini",
+  "assistants.share": "要与自称为 {name} 的本机客户端共享“{data}”吗？",
   "assistants.reminder": "添加提醒事项“{title}”",
   "mastodon.post": "发布“{text}”",
   "island.power.onBattery": "使用电池 · {percent}%",

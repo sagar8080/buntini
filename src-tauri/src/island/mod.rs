@@ -452,10 +452,11 @@ fn handle(app: &AppHandle, action: &Action) -> Result<(), String> {
             // Mastodon takes the post itself, once the person allows it in the island.
             if place == "mastodon" {
                 let text = answer.ok_or("That answer can't go there.")?;
+                let account = crate::mastodon::account().ok_or("Sign in to Mastodon first.")?;
                 tauri::async_runtime::spawn(async move {
                     let what = tf("mastodon.post", &[("text", &text)]);
-                    if assistants::ask("Mastodon", what).await {
-                        if let Err(problem) = crate::mastodon::post(&text).await {
+                    if assistants::ask(&account.handle, what).await {
+                        if let Err(problem) = crate::mastodon::post(&text, &account).await {
                             eprintln!("Mastodon didn't take the post: {problem}");
                         }
                     }

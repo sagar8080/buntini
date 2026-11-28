@@ -285,6 +285,9 @@ where
             failures.push(error);
         }
     }
+    if let Err(error) = crate::mastodon::erase(&state.data_dir, &mut clear_credential) {
+        failures.push(error);
+    }
     for provider in ["brave", "tavily", "ebay", "duffel"]
         .into_iter()
         .chain(crate::services::KEY_IDS)
@@ -388,6 +391,8 @@ mod tests {
     async fn full_erasure_clears_disposable_state_and_attempts_every_credential() {
         let (_dir, state) = fixture_state();
         let recording = seed_private_state(&state);
+        let account_path = state.data_dir.join("mastodon.json");
+        std::fs::write(&account_path, b"fixture account").unwrap();
         let calls = std::cell::RefCell::new(Vec::new());
         erase_with_services(
             "delete everything",
@@ -421,6 +426,7 @@ mod tests {
             [
                 "sign_out",
                 "profiles",
+                "mastodon",
                 "brave",
                 "tavily",
                 "ebay",
@@ -451,6 +457,7 @@ mod tests {
         assert!(state.approvals.lock().unwrap().is_empty());
         assert!(state.active.lock().unwrap().is_empty());
         assert!(state.config_gate.try_lock().is_ok());
+        assert!(!account_path.exists());
         assert!(!recording.exists());
         assert!(recording.with_file_name("unrelated-file.txt").exists());
         assert!(!state.data_dir.join("logs").exists());
@@ -570,7 +577,7 @@ mod tests {
         }
         assert_eq!(
             calls.borrow().len(),
-            22,
+            23,
             "a failed credential never skips the remaining services"
         );
         assert!(state.store.lock().unwrap().memories().unwrap().is_empty());
