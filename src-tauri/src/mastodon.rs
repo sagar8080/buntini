@@ -158,12 +158,6 @@ fn secret(account: &Account) -> Option<Credentials> {
     bound_secret(&crate::web::credential(KEYCHAIN_ID).ok()?, account)
 }
 
-fn signed_in_credentials() -> Option<(Account, Credentials)> {
-    let account = account()?;
-    let credentials = secret(&account)?;
-    Some((account, credentials))
-}
-
 fn client() -> Result<reqwest::Client, String> {
     crate::web::private_client_builder()
         .timeout(Duration::from_secs(20))
@@ -172,17 +166,31 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Only the canonical instance hostname can vary. An API path cannot replace
+/// the origin or introduce user information, a port, a query or a fragment.
+fn endpoint(server: &str, path: &'static str) -> Result<reqwest::Url, String> {
+    if server_name(server)? != server {
+        return Err("Invalid Mastodon server.".into());
+    }
+    let mut url = reqwest::Url::parse("https://mastodon.invalid/").expect("static HTTPS origin");
+    url.set_host(Some(server)).map_err(|_| "Invalid Mastodon server.")?;
+    if url.host_str() != Some(server) {
+        return Err("Invalid Mastodon server.".into());
+    }
+    url.set_path(path);
+    Ok(url)
+}
+
 /// Signs in on `server` through the browser and keeps the token. Answers with the handle.
 pub async fn sign_in(server: &str) -> Result<Account, String> {
     let server = server_name(server)?;
     let generation = session().invalidate();
-    let base = format!("https://{server}");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|_| "Couldn’t get ready for the sign-in.".to_string())?;
     let port = listener.local_addr().map_err(|error| error.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}{}", crate::chatgpt::CALLBACK_PATH);
     let http = client()?;
     let app: Value = http
-        .post(format!("{base}/api/v1/apps"))
+        .post(endpoint(&server, "/api/v1/apps")?)
         .form(&[("client_name", "Buntini"), ("redirect_uris", redirect.as_str()), ("scopes", SCOPES)])
         .send()
         .await
@@ -195,7 +203,7 @@ pub async fn sign_in(server: &str) -> Result<Account, String> {
     let client_id = app.get("client_id").and_then(Value::as_str).ok_or("The server didn’t say who Buntini is.")?.to_string();
     let client_secret = app.get("client_secret").and_then(Value::as_str).ok_or("The server didn’t say who Buntini is.")?.to_string();
     let (verifier, state) = (crate::chatgpt::random(32)?, crate::chatgpt::random(24)?);
-    let mut authorize = reqwest::Url::parse(&format!("{base}/oauth/authorize")).map_err(|error| error.to_string())?;
+    let mut authorize = endpoint(&server, "/oauth/authorize")?;
     authorize
         .query_pairs_mut()
         .append_pair("response_type", "code")
@@ -209,7 +217,7 @@ pub async fn sign_in(server: &str) -> Result<Account, String> {
     let callback = crate::chatgpt::wait_for_callback(listener, Arc::new(AtomicBool::new(false)), &state).await?;
     let code = callback.code.filter(|_| callback.error.is_none()).ok_or("Sign-in was cancelled.")?;
     let token: Value = http
-        .post(format!("{base}/oauth/token"))
+        .post(endpoint(&server, "/oauth/token")?)
         .form(&[
             ("grant_type", "authorization_code"),
             ("code", code.as_str()),
@@ -228,7 +236,7 @@ pub async fn sign_in(server: &str) -> Result<Account, String> {
         .await
         .map_err(|_| "The server’s answer didn’t read.".to_string())?;
     let token = token.get("access_token").and_then(Value::as_str).ok_or("The server didn’t give a token.")?.to_string();
-    let me: Value = http.get(format!("{base}/api/v1/accounts/verify_credentials")).bearer_auth(&token)
+    let me: Value = http.get(endpoint(&server, "/api/v1/accounts/verify_credentials")?).bearer_auth(&token)
         .send().await.map_err(|_| format!("Couldn’t reach {server}."))?
         .error_for_status().map_err(|_| "The server couldn't verify your account.")?
         .json().await.map_err(|_| "The account didn’t read.")?;
@@ -262,28 +270,38 @@ pub(crate) fn erase(data: &Path, clear_key: impl FnOnce(&str) -> Result<(), Stri
     cleared.and(removed)
 }
 
+fn revocation_request() -> Option<reqwest::RequestBuilder> {
+    let account = account()?;
+    let url = endpoint(&account.server, "/oauth/revoke").ok()?;
+    let credentials = secret(&account)?;
+    Some(client().ok()?.post(url).form(&[
+        ("client_id", credentials.client_id),
+        ("client_secret", credentials.client_secret),
+        ("token", credentials.token),
+    ]))
+}
+
 pub async fn sign_out() -> Result<(), String> {
-    let signed_in = signed_in_credentials();
+    let revoke = revocation_request();
     erase(&data_dir().ok_or("Buntini is still starting.")?, |id| crate::web::set_credential(id, ""))?;
     crate::island::refresh();
-    if let (Some((account, secret)), Ok(http)) = (signed_in, client()) {
-        let _ = http.post(format!("https://{}/oauth/revoke", account.server))
-            .form(&[("client_id", secret.client_id.as_str()), ("client_secret", secret.client_secret.as_str()), ("token", secret.token.as_str())])
-            .send().await;
+    if let Some(request) = revoke {
+        let _ = request.send().await;
     }
     Ok(())
 }
 
 /// The unread mentions now: those after the server's "read up to here" for notifications.
-async fn fetch(account: &Account, token: &str) -> Result<Mentions, String> {
-    let base = format!("https://{}", account.server);
+async fn fetch(account: &Account) -> Result<Mentions, String> {
     let http = client()?;
-    let markers: Value = http.get(format!("{base}/api/v1/markers")).query(&[("timeline[]", "notifications")]).bearer_auth(token).send().await.map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
+    let credentials = secret(account).ok_or("Sign in to Mastodon again.")?;
+    let token = &credentials.token;
+    let markers: Value = http.get(endpoint(&account.server, "/api/v1/markers")?).query(&[("timeline[]", "notifications")]).bearer_auth(token).send().await.map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
     let mut query = vec![("types[]", "mention".to_string()), ("limit", "40".to_string())];
     if let Some(last) = markers.pointer("/notifications/last_read_id").and_then(Value::as_str) {
         query.push(("since_id", last.to_string()));
     }
-    let notifications: Value = http.get(format!("{base}/api/v1/notifications")).query(&query).bearer_auth(token).send().await.map_err(|error| error.to_string())?.error_for_status().map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
+    let notifications: Value = http.get(endpoint(&account.server, "/api/v1/notifications")?).query(&query).bearer_auth(token).send().await.map_err(|error| error.to_string())?.error_for_status().map_err(|error| error.to_string())?.json().await.map_err(|error| error.to_string())?;
     Ok(read_mentions(&notifications))
 }
 
@@ -293,8 +311,8 @@ pub fn start() {
         loop {
             if !crate::media::screen_away() {
                 let generation = session().generation;
-                if let Some((account, credentials)) = signed_in_credentials() {
-                    if let Ok(found) = fetch(&account, &credentials.token).await {
+                if let Some(account) = account() {
+                    if let Ok(found) = fetch(&account).await {
                         let mut current = session();
                         if current.generation == generation && current.mentions != found {
                             current.mentions = found;
@@ -317,8 +335,8 @@ pub fn unread() -> Option<Mentions> {
 
 /// The notifications page, in the browser.
 pub fn open() {
-    if let Some(account) = account() {
-        let _ = std::process::Command::new("/usr/bin/open").arg(format!("https://{}/notifications", account.server)).spawn();
+    if let Some(url) = account().and_then(|account| endpoint(&account.server, "/notifications").ok()) {
+        let _ = std::process::Command::new("/usr/bin/open").arg(url.as_str()).spawn();
     }
 }
 
@@ -331,7 +349,7 @@ pub async fn post(text: &str, reviewed: &Account) -> Result<(), String> {
         return Err("A post is 1 to 500 characters.".into());
     }
     let response = client()?
-        .post(format!("https://{}/api/v1/statuses", account.server))
+        .post(endpoint(&account.server, "/api/v1/statuses")?)
         .bearer_auth(&secret.token)
         .header("Idempotency-Key", crate::chatgpt::random(16)?)
         .json(&json!({ "status": text }))
@@ -364,6 +382,15 @@ pub async fn mastodon_sign_out() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn api_urls_have_only_the_verified_host_and_endpoint() {
+        let url = endpoint("social.example", "/oauth/revoke").unwrap();
+        assert_eq!(url.as_str(), "https://social.example/oauth/revoke");
+        for invalid in ["https://social.example", "other@social.example", "social.example:443", "social.example/path", "social.example?token=test", "0x7f.1"] {
+            assert!(endpoint(invalid, "/oauth/revoke").is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn credentials_only_match_the_verified_server_and_account() {
