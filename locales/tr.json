@@ -468,6 +468,7 @@
   "intents.minutes": "Dakika",
   "intents.keepAwake": "Mac'i uyanık tut",
   "assistants.use": "{name}, Buntini'yi kullanmak istiyor",
+  "assistants.share": "“{data}” verisi kendini {name} olarak tanıtan yerel istemciyle paylaşılsın mı?",
   "assistants.reminder": "“{title}” anımsatıcısını ekle",
   "mastodon.post": "“{text}” paylaş",
   "island.power.onBattery": "Pilde · %{percent}",

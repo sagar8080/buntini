@@ -464,6 +464,7 @@
   "intents.minutes": "นาที",
   "intents.keepAwake": "ให้ Mac ไม่หลับ",
   "assistants.use": "{name} ต้องการใช้ Buntini",
+  "assistants.share": "แชร์ “{data}” กับไคลเอนต์ในเครื่องที่ระบุว่าชื่อ {name} หรือไม่",
   "assistants.reminder": "เพิ่มเตือนความจำ “{title}”",
   "mastodon.post": "โพสต์ “{text}”",
   "island.power.onBattery": "ใช้แบตเตอรี่ · {percent}%",

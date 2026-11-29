@@ -442,7 +442,15 @@ pub fn from_sender(name: &str, sender: &str) -> bool {
     let local_words: Vec<String> = local.split(['.', '_', '-', '+']).filter(|w| !w.is_empty()).map(str::to_string).collect();
     wanted.iter().all(|word| display.iter().any(|shown| shown == word))
         || (display.is_empty() && wanted.iter().all(|word| local_words.iter().any(|part| part == word)))
-        || (wanted.len() == 1 && local == wanted[0])
+}
+
+/// Whether the address itself carries the name: anyone can show "Ana Silva" as their name,
+/// so a display name alone never settles which email a reply answers.
+pub(crate) fn mailbox_matches_name(name: &str, sender: &str) -> bool {
+    let Some(address) = crate::focus::sender_address(sender) else { return false };
+    let Some((local, _)) = address.split_once('@') else { return false };
+    let parts: Vec<_> = local.split(['.', '_', '-', '+']).collect();
+    name.split_whitespace().next().is_some_and(|word| parts.iter().any(|part| part.eq_ignore_ascii_case(word)))
 }
 
 /// The count for the morning brief, e.g. "2 emails look like they need a reply: Ana, Sam."
@@ -560,6 +568,9 @@ mod tests {
         assert!(from_sender("ana", "ana@example.com"));
         assert!(from_sender("ana silva", "ana.silva@example.com"));
         assert!(!from_sender("ana", "Pedro <pedro@ana.pt>"));
+        assert!(!from_sender("ana", "Pedro <ana@example.com>"), "the name shown is Pedro");
+        assert!(!mailbox_matches_name("ana", "Ana Silva <offers@example.com>"));
+        assert!(mailbox_matches_name("ana silva", "Ana Silva <ana.silva@example.com>"));
         assert!(!from_sender("mark", "Deals <offers@mark.shop>"));
         assert!(!from_sender("ana", "pedro@ana.pt"));
         assert!(!from_sender("ana", "Ana Silva (via Google Docs) <drive-shares-dm-noreply@google.com>"));

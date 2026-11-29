@@ -464,6 +464,7 @@
   "intents.minutes": "분",
   "intents.keepAwake": "Mac 깨워 두기",
   "assistants.use": "{name}이(가) Buntini를 사용하려고 해요",
+  "assistants.share": "{name}(이)라는 이름을 제공한 로컬 클라이언트와 ‘{data}’ 정보를 공유할까요?",
   "assistants.reminder": "‘{title}’ 미리 알림 추가",
   "mastodon.post": "‘{text}’ 게시",
   "island.power.onBattery": "배터리 사용 중 · {percent}%",

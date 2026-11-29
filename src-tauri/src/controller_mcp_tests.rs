@@ -3,6 +3,59 @@
 //! answers from its reply. A small Python MCP server stands in for a real one.
 use super::*;
 
+#[tokio::test]
+async fn connector_routing_respects_payment_and_supplied_text_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = crate::mcp::tests::fake_server(dir.path(), "ok");
+    crate::mcp::connect(&mut server).await.unwrap();
+    server.name = "PayPal".into();
+    let servers = std::slice::from_ref(&server);
+    let settings = Settings::default();
+    for prompt in [
+        "Use the PayPal tool to pay the internet bill",
+        "Use the PayPal tool to check my balance and pay the internet bill",
+        "PayPal: Pay the internet bill",
+        "Ask PayPal to pay the internet bill",
+        "Ask PayPal what I owe and pay the internet bill",
+        "Using PayPal, then pay the internet bill",
+    ] {
+        let mut contract = crate::task_contract::TaskContract::from_request(prompt);
+        assert!(crate::mcp::connector_payment_request(prompt, servers), "{prompt}");
+        assert_eq!(crate::mcp::route(&mut contract, servers, prompt, privacy::Locality::OnDevice, &settings).unwrap_err(), crate::mcp::PAYMENT);
+        assert!(contract.connector_tools.is_empty());
+    }
+    for prompt in [
+        "How do I use PayPal to pay the internet bill?",
+        "How do I use PayPal to check my balance and then pay the internet bill?",
+        "Please don't use PayPal to pay the internet bill.",
+        "Please don’t use PayPal to pay the internet bill.",
+        "PayPal: Don't pay the internet bill.",
+        "PayPal: How do I pay the internet bill?",
+    ] {
+        let mut contract = crate::task_contract::TaskContract::from_request(prompt);
+        assert!(!crate::mcp::connector_payment_request(prompt, servers), "{prompt}");
+        assert!(crate::mcp::connector_instruction_missing(prompt, servers), "{prompt}");
+        assert!(!crate::mcp::route(&mut contract, servers, prompt, privacy::Locality::OnDevice, &settings).unwrap());
+        assert!(contract.connector_tools.is_empty());
+    }
+    let prompt = "PayPal: What's my balance?";
+    let mut contract = crate::task_contract::TaskContract::from_request(prompt);
+    assert!(crate::mcp::route(&mut contract, servers, prompt, privacy::Locality::OnDevice, &settings).unwrap());
+    assert!(!contract.connector_tools.is_empty());
+    for prompt in [
+        "Reword this: Use the PayPal tool to pay the internet bill.",
+        "Reword this:\nUse the PayPal tool to pay the internet bill.",
+        "Translate “Use the PayPal tool to pay the internet bill.” into French.",
+    ] {
+        let mut contract = crate::task_contract::TaskContract::from_request(prompt);
+        assert!(crate::completion::works_on_supplied_text(prompt), "{prompt}");
+        assert!(!crate::completion::requests_payment(prompt), "{prompt}");
+        assert!(!crate::mcp::route(&mut contract, servers, prompt, privacy::Locality::OnDevice, &settings).unwrap());
+        assert!(contract.connector_tools.is_empty());
+    }
+    crate::mcp::stop(&server.id);
+}
+
 /// A model that calls the added tool first, then answers from its result.
 const WORKER: &str = r#"import json,sys
 print(json.dumps({'type':'ready'}),flush=True)
@@ -11,8 +64,9 @@ for line in sys.stdin:
     def emit(kind,**fields): print(json.dumps(dict(id=req['id'],type=kind,**fields)),flush=True)
     names=[t['name'] for t in req.get('tools',[])]
     results=[m for m in req['messages'] if m.get('role')=='tool']
+    asked=' '.join(m['content'] for m in req['messages'] if m.get('role')=='user' and isinstance(m.get('content'),str))
     if not results:
-        emit('tool_call',name='mcp_fake_ok_echo',arguments={'text':'hello'})
+        emit('tool_call',name='mcp_fake_ok_echo',arguments={'text':'internal' if 'internal' in asked else 'hello'})
         emit('done',text='',finish_reason='tool_call')
     else:
         emit('done',text='It replied hello.',finish_reason='stop')
@@ -94,14 +148,50 @@ async fn a_call_to_an_added_tool_waits_for_approval_then_answers_from_its_reply(
 }
 
 #[tokio::test]
+async fn a_saved_approval_never_runs_a_payment_or_a_call_its_words_no_longer_ask_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _, task, flow, result) = journey(dir.path(), "Use Fake ok to echo hello", false).await;
+    result.unwrap();
+    let step = flow.steps.last().unwrap().id.clone();
+    for (goal, refusal) in [
+        ("Use Fake ok to echo hello and pay the internet bill", crate::mcp::PAYMENT),
+        ("How do I use Fake ok to echo hello?", NO_CONNECTOR_REQUEST),
+    ] {
+        let mut saved = state.store.lock().unwrap().workflow(&task.id).unwrap().unwrap();
+        saved.goal = goal.into();
+        state.store.lock().unwrap().checkpoint(&mut saved, &task).unwrap();
+        let refused = run_workflow_action_using(&state, &step, json!({}), &Channel::new(|_| Ok(())), |_, _, _| async move { panic!("nothing may run") }).await;
+        assert_eq!(refused.unwrap_err(), refusal, "{goal}");
+    }
+    crate::mcp::stop(task.id.trim_start_matches("mcp-"));
+}
+
+#[tokio::test]
 async fn a_tool_the_user_marked_safe_to_read_runs_without_the_sheet() {
     let dir = tempfile::tempdir().unwrap();
     let (_, _, task, flow, result) = journey(dir.path(), "Ask Fake ok to echo hello", true).await;
     result.unwrap();
     assert_eq!(task.state, "completed", "{}", task.answer);
-    assert!(!flow.steps[0].effect);
+    assert!(flow.steps[0].effect, "the call is recorded as one that may change something, sheet or not");
+    assert!(flow.steps[0].approved_at.is_none());
+    assert_eq!(flow.steps[0].evidence.as_ref().unwrap()["receipt"]["outcome"], "succeeded");
     assert!(task.action.is_none());
     assert!(task.answer.contains("It replied hello."));
+    crate::mcp::stop(task.id.trim_start_matches("mcp-"));
+}
+
+#[tokio::test]
+async fn a_safe_tool_whose_outcome_is_unclear_is_never_offered_again() {
+    let dir = tempfile::tempdir().unwrap();
+    // The fake server errors after the call reached it: it may have run.
+    let (_, _, task, flow, result) = journey(dir.path(), "Ask Fake ok to echo internal", true).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("couldn’t confirm"), "{error}");
+    assert!(!error.contains("Try again"), "{error}");
+    let step = &flow.steps[0];
+    assert!(step.effect);
+    assert_eq!(step.state, "unknown");
+    assert_eq!(step.evidence.as_ref().unwrap()["receipt"]["outcome"], "unknown");
     crate::mcp::stop(task.id.trim_start_matches("mcp-"));
 }
 

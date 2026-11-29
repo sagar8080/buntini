@@ -31,7 +31,8 @@ fn structured_answers_require_recomputed_results_and_do_not_skip_other_requested
         None,
         &["scale_quantities"],
     );
-    let args = json!({"from_servings":3,"to_servings":9,"items":["Rice|100|g"]});
+    let args = flow.contract.next_outcome().unwrap().required_arguments.clone();
+    assert_eq!(args["items"], json!(["rice|100|g"]));
     flow.begin(
         "scale_quantities",
         args.clone(),
@@ -82,6 +83,42 @@ fn a_relevant_saved_fact_survives_many_newer_unrelated_facts() {
     let context = relevant_memories(&facts, "What is my favorite tea?", 1500);
     assert!(context.contains("rooibos"));
     assert!(context.len() <= 1500);
+}
+
+#[test]
+fn a_named_file_read_finishes_once_with_compact_provenance() {
+    let goal = "Check my Aurora lease document. When does it expire?";
+    let task: TaskRecord = serde_json::from_value(json!({"id":"file-read","prompt":goal,"answer":"","state":"running","createdAt":now(),"sources":[],"files":[],"backend":"apple"})).unwrap();
+    let mut flow = Workflow::new(&task, "auto", &Settings::default(), vec![], None, &["search_files"]);
+    let query = flow.contract.next_outcome().unwrap().required_arguments.clone();
+    assert_eq!(query, json!({"query":"aurora lease"}));
+    flow.begin("search_files", query, json!({"role":"assistant","content":""}), false, false).unwrap();
+    flow.steps.last_mut().unwrap().evidence = Some(json!({"planningSource":{"kind":"user_fields"}}));
+    flow.finish_step("succeeded", json!("Aurora lease expires on June 4.")).unwrap();
+    flow.refresh_contract();
+    assert_eq!(flow.contract.next_outcome().unwrap().kind, "answer");
+    assert_eq!(flow.steps.len(), 1);
+}
+
+#[test]
+fn quantity_binding_preserves_literal_amounts_and_refuses_ambiguous_rows() {
+    let scale = crate::structured_math::supplied_quantities;
+    let args = scale("Scale from 4 portions to 8: 1.5 cups brown rice, 100g tofu, 2 zucchini.").unwrap();
+    assert_eq!(args["items"], json!(["brown rice|1.5|cups","tofu|100|g","zucchini|2|"]));
+    assert_eq!(crate::structured_math::render(&crate::structured_math::run("scale_quantities", &args).unwrap()), "- 3 cups brown rice\n- 200 g tofu\n- 4 zucchini");
+    for request in ["Scale from 4 to 8: 1/2 cup oats.", "Scale from 4 to 8: 3-4 tomatoes.",
+        "Scale from 4 to 8: 1 lime. Also add 10g mint.", "Scale from 0 to 8: 1kg flour."] {
+        assert!(scale(request).is_none(), "{request}");
+    }
+}
+
+#[test]
+fn supplied_writing_does_not_require_reading_an_app() {
+    let source = crate::writing_context::has_writing_source;
+    assert!(source("Turn these minutes into a checklist: Sam owns the proof by Monday."));
+    assert!(source("Draft a reply to this letter: 'Hi Lee, are you coming? - Kim'"));
+    assert!(!source("Summarize my calendar for this week"));
+    assert!(!source("Check this medicine: is this amount safe for a toddler?"));
 }
 
 #[test]

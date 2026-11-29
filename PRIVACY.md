@@ -1,6 +1,6 @@
 # Buntini privacy policy
 
-*Last updated: November 16, 2026. This describes what the app does; it is not legal advice. Have it reviewed before a commercial launch.*
+*Last updated: November 22, 2026. This describes what the app does; it is not legal advice. Have it reviewed before a commercial launch.*
 
 Buntini is a desktop companion that runs on your Mac. There are no Buntini servers and no Buntini account. We (the people who make Buntini) never receive your messages, files, settings or usage.
 
@@ -44,10 +44,17 @@ Buntini keeps its records in its folder under `~/Library/Application Support/app
 
 On-device brains (Apple Intelligence and local MLX models) can use all of this, because none of it leaves your Mac.
 
+### The island
+
+For chat apps you enable, the island reads the unread count from the app’s Dock badge. Calendar and Reminders cards use the app permissions you grant in Settings. When you start a screen recording, macOS asks for Screen Recording access. The finished movie is saved in your Movies folder, where you can open, share or delete it.
+
 ## What leaves your Mac, and only when
 
 | When | Sent to | What is sent |
 | --- | --- | --- |
+| You sign in to **Mastodon** in Settings → Apps | The Mastodon server you select | The browser handles sign-in. Buntini stores the account handle and server on your Mac and credentials in Keychain. While the screen is on, it checks for mentions about every two minutes. Choosing Mastodon on an answer card and approving the post sends that text to your server. |
+| You connect **another assistant** to Buntini | The assistant running on your Mac and any provider it uses | The assistant connects through a local Unix socket. Each request to read Calendar, Reminders or now-playing information shows the requested category and the name the client supplied. You must approve that request and enable the corresponding category in Settings → Privacy. Adding a reminder also requires Reminders access and approval in the island. |
+| You **share an island answer or file** | The destination app, website or AirDrop recipient you choose | Opening a compose link supplies the answer text to that destination, even if you close the draft. AirDrop sends the files you select to the recipient you choose in macOS. |
 | You use a **cloud brain** (Anthropic, OpenAI, Google Gemini, DeepSeek at api.deepseek.com, Qwen at Alibaba Cloud's dashscope-intl.aliyuncs.com, or Kimi at api.moonshot.ai) with your own key | That provider | Your messages and Buntini's replies. Local data is included only for what you switch on under *Settings → Privacy → Cloud models may see*: what you're doing, Mac health, your files, earlier messages, things you asked it to remember. All of these are off by default. The name you gave Buntini to call you is not sent. It is always told your local time and which apps are set up. |
 | You choose **Cursor** as the brain | Cursor, through its separately installed SDK and its own browser sign-in | Treated like a cloud brain. Buntini sends the conversation to the SDK over standard input, with an empty tool allowlist, no ambient settings sources and a private temporary workspace and turn store. The SDK can report its own usage. |
 | You choose a **command-line tool** as the brain: Claude Code, Codex, Gemini CLI or Copilot CLI, installed and signed in on this Mac | That tool's company (Anthropic, OpenAI, Google or GitHub), through the tool itself, signed in as you and on your plan | Treated like a cloud brain: your messages and Buntini's replies, plus only what you switch on under *Cloud models may see*, and the descriptions of the tools Buntini offers. Buntini starts the tool in an empty folder of its own, with only a basic environment (PATH, HOME, USER, LANG, TMPDIR, SHELL), and with every tool of its own off: Claude Code with no tools, settings, hooks, MCP servers or saved session, and its telemetry and error reports off; Codex with every tool feature off (shell, image viewer, apps, plugins, hooks, browser, computer use, web search and the rest) in a read-only sandbox, without your Codex settings, and with analytics off; Copilot CLI with no tools at all, no plugins, and its own telemetry and updates off; Gemini CLI in plan mode under a policy that refuses every tool, ranked above your own policies, with no extensions or MCP servers, and its hooks, telemetry, usage statistics and updates off (if your Mac has an administrator's Gemini CLI policies, which would outrank Buntini's, Buntini doesn't run it). Copilot CLI has no switch for hooks you set up for it yourself, so those still run, as they do in a terminal. A run that starts a tool of its own anyway is stopped and its answer refused. The conversation goes to the tool on its standard input, never in its command line, where other programs on the Mac could read it. The tool runs in a process group of its own, and everything it started is stopped when the run ends, is cancelled or takes too long. A tool asks Buntini for a tool in its reply, and Buntini checks it and asks you before anything changes, as for any brain. Buntini reads no sign-in of yours and never asks a tool whether you're signed in: the tool uses its own sign-in when you send a message. Buntini's own coding-agent watcher leaves these runs off the island. |
@@ -84,6 +91,13 @@ Each provider handles your data under its own terms and privacy policy. Browser
 research and keyless integrations do not need an API key. Keyed APIs use only
 credentials you add, and their requests are reserved against the configured
 limits before dispatch. Browser search does not consume a search-API reservation.
+
+Tools you added (MCP servers) and the Python that runs a local model are programs
+that run under your macOS account. They can do what any program you run can, and
+macOS may let them use the permissions you gave Buntini, such as Accessibility,
+Automation or access to your files. Buntini's Privacy settings decide what it
+hands them, not what they can reach on their own. Add only tools and Python
+environments you trust.
 
 ## Your controls
 

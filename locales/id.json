@@ -464,6 +464,7 @@
   "intents.minutes": "Menit",
   "intents.keepAwake": "Biarkan Mac tetap aktif",
   "assistants.use": "{name} ingin memakai Buntini",
+  "assistants.share": "Bagikan “{data}” dengan klien lokal yang mengaku bernama {name}?",
   "assistants.reminder": "Tambahkan pengingat “{title}”",
   "mastodon.post": "Posting “{text}”",
   "island.power.onBattery": "Pakai baterai · {percent}%",

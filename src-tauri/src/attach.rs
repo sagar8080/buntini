@@ -332,6 +332,8 @@ pub fn release(task: &str, state: &str) {
 pub struct Gathered {
     pub text: String,
     pub shares: Vec<Share>,
+    /// Some of it wasn't read: it was too long, or didn't fit with the rest.
+    pub cut: bool,
 }
 
 fn file_name(path: &Path) -> String {
@@ -480,6 +482,7 @@ pub async fn gather(state: &AppState, settings: &Settings, task: &str, attachmen
     let mut parts = Vec::new();
     let mut shares = Vec::new();
     let mut images = Vec::new();
+    let mut left_out = false;
     let helper = state.models.apple_helper().to_path_buf();
     let scratch = state.cache_dir.join("attached");
     for attachment in attachments {
@@ -499,6 +502,7 @@ pub async fn gather(state: &AppState, settings: &Settings, task: &str, attachmen
                     head.push_str(&format!(", showing {url}"));
                 }
                 let (text, cut) = clip(&window.text, &mut budget);
+                left_out |= cut || window.cut;
                 parts.push(format!("{head}{}:\n{text}", if cut || window.cut { " (only the first part was read)" } else { "" }));
             }
             Attachment::File { path, .. } => {
@@ -526,6 +530,7 @@ pub async fn gather(state: &AppState, settings: &Settings, task: &str, attachmen
                 let (read_path, read_helper, read_cancel) = (path.clone(), helper.clone(), cancel.clone());
                 let read = tokio::task::spawn_blocking(move || crate::local::read_handed(&read_path, &read_helper, &read_cancel)).await.map_err(|e| e.to_string())??;
                 let (text, cut) = clip(&read.text, &mut budget);
+                left_out |= cut || read.cut;
                 parts.push(format!("File “{name}”{}:\n{text}", if cut || read.cut { " (only the first part was read)" } else { "" }));
                 if !shares.contains(&Share::Files) {
                     shares.push(Share::Files);
@@ -544,7 +549,7 @@ pub async fn gather(state: &AppState, settings: &Settings, task: &str, attachmen
             parts.join("\n\n---\n\n")
         )
     };
-    Ok(Gathered { text, shares })
+    Ok(Gathered { text, shares, cut: left_out })
 }
 
 /// Up to `budget` characters of `text`, taken from the budget; true when some was left out.
@@ -562,6 +567,23 @@ fn clip(text: &str, budget: &mut usize) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn what_was_left_out_of_an_attachment_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("data"), dir.path().join("cache"), dir.path().into()).unwrap();
+        let settings = Settings::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let attached = |text: String, cut: bool| {
+            let brain = brain_key(&settings);
+            let id = keep(Snapshot { at: Instant::now(), app: "Mail".into(), title: "Lease".into(), url: None, text, cut, share: Share::Selection, brain: brain.clone() });
+            vec![Attachment::Window { id, brain: Some(brain) }]
+        };
+        assert!(!gather(&state, &settings, "t", &attached("Hi".into(), false), &cancel).await.unwrap().cut);
+        assert!(gather(&state, &settings, "t", &attached("Hi".into(), true), &cancel).await.unwrap().cut, "cut when it was read");
+        let long = "x".repeat(text_budget(crate::model::backend(&settings)) + 1);
+        assert!(gather(&state, &settings, "t", &attached(long, false), &cancel).await.unwrap().cut, "cut to fit");
+    }
 
     #[test]
     fn a_shared_budget_is_split_in_order_and_says_what_was_cut() {

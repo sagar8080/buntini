@@ -1,27 +1,18 @@
 # Production readiness and release runbook
 
-v0.3.0 answers questions about your own mail, calendar and reminders more reliably and more honestly:
-- A router trained on written questions picks which apps to read.
-- Rust works out counts, dates, gaps and totals on this Mac, and says plainly when it can't.
-- A brain you allow, such as Codex, works out the rest after Buntini asks you once. It can ask for an app it wasn't given rather than guess.
+## v0.4.0 release preparation
 
-It also adds:
-- the island's second round;
-- a check that keeps health and safety questions from being answered from Apple's own knowledge;
-- cost splits worked out from the record itself;
-- the desktop cat's daily life.
+Buntini v0.3.0 shipped on November 20, 2026. Its signed installer and checksums are available for rollback. [Published v0.3.0 assets](https://github.com/sagar8080/buntini/releases/tag/v0.3.0)
 
-On fresh, blind 80-question exams (November 18–19), Apple's model alone scored 22, Apple with Codex allowed 48–49, and Codex as the whole brain 49–50.
+The v0.4.0 candidate includes the island updates merged in PR #23, the privacy and reliability fixes through `e5ceef1`, Mastodon credential and erasure fixes, and per-request approval for private assistant reads. [Draft release notes](releases/v0.4.0.md) · [Merged island changes](https://github.com/sagar8080/buntini/pull/23)
 
-Its tag is built, signed and notarized by CI as a draft. v0.2.1 is the latest published release until that draft is published.
+Before publication, verify the protected CI draft against its recorded commit and checksums. Exercise the exact download on a fresh Apple silicon Mac and on macOS 13, upgrade a disposable v0.3.0 profile, and verify permission prompts, sign-in and real destinations on test accounts. Record device and provider results in the [acceptance checklist](acceptance.md).
 
-**Still open:**
-- The 38-workflow Apple acceptance suite hasn't been run on v0.3.0.
-- The artifact needs acceptance on a fresh Mac, on macOS 13, and with the keyed and cloud providers.
+## Earlier release evidence
 
-Source review, dependency audits and automated fixtures provide bounded evidence. They do not establish that every model, macOS permission flow or integration works in the shipped app.
+On November 18–19, Apple's model alone answered 22 of 80 fresh personal-record questions correctly. With Codex allowed as a fallback it answered 48–49 correctly, and Codex as the selected brain answered 49–50 correctly. These measurements preceded v0.3.0.
 
-## Current rollout status
+### October and November rollout
 
 - **Latest Apple workflow gate (November 2):** 38 of 38 user workflows and 3 of 3 boundary checks pass, combining the November 1 full run with November 2 runs of the writing and files groups. On October 29, the source v0.2.0 was built from completed 31 of 38 and 2 of 3. [Current results](apple-workflow-acceptance.md) list each fix, the regressions found and what the run does not certify. The older evidence below describes the previous release baseline.
 
@@ -66,9 +57,7 @@ The October 29 review found no advisories in the full npm dependency tree. RustS
 
 **Resolved exception (November 1):** candle-core 0.11.0, which runs the bundled memory-search model, required `zip` 8.6. RustSec flagged [RUSTSEC-2026-0367](https://rustsec.org/advisories/RUSTSEC-2026-0367.html), [-0368](https://rustsec.org/advisories/RUSTSEC-2026-0368.html) and [-0369](https://rustsec.org/advisories/RUSTSEC-2026-0369.html), and GitHub raised five Dependabot alerts on it (one critical), all in zip's archive reading and extraction. Buntini only loads safetensors and never opens a ZIP archive, so the affected code was unreachable, and CI ignored the three RustSec IDs. candle 0.11.1 moved to zip 9.2, which fixes every one of them. Buntini now uses it, and CI ignores no advisories.
 
-**Current exception (November 17, review by December 17):** GitHub widened [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf), a ReDoS through crafted extglob patterns, to every `picomatch` up to 4.0.7, the newest release. No fixed version exists. npm reports five high findings from it: `picomatch` and the four build tools that depend on it (`fdir`, `tinyglobby`, Vite and `@vitejs/plugin-react`). Its only suggested fix is to downgrade Vite from 8 to 6.2.7. All five are development dependencies. Vite matches the project's own build patterns, never outside input, and none of it ships in the app. CI's npm audit (`scripts/npm_audit.mjs`) still fails on any other high or critical advisory. It excuses this one only while the advisory, package and range in `scripts/npm-audit-exceptions.json` match exactly and the review date hasn't passed. When a fix is published, the range changes and the audit fails until the fix is taken. Remove the exception then.
-
-Three Cargo warnings remain, none of them vulnerabilities: the older `glib` branch has an unsoundness advisory in a Linux-only Tauri transitive dependency (GTK, for the tray), and `proc-macro-error` and `paste` are unmaintained. `glib` isn't compiled for macOS, and the other two are compile-time macros that don't ship in the app. Keep these warnings visible and track upstream removal. They must be reassessed before adding Linux support. Passing an audit describes its advisory database at that time, not a guarantee against undisclosed issues.
+The November 28 npm audit returned zero advisories for the locked tree. GitHub withdrew the picomatch advisory on November 18. The temporary exception has been removed. [Advisory record](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) The Rust lockfile now resolves cookie 0.18.3 and url 2.5.9. The Rust audit still reports four warnings for chrono, paste, proc-macro-error and the Linux GTK dependency glib.
 
 The Python worker uses optional, user-managed MLX/Whisper/VAD environments with constrained version ranges. An isolated `pip-audit` 2.10.1 run on this Apple silicon Mac/Python 3.13.5 resolved **49 dependencies with zero known vulnerabilities**, including MLX-LM 0.32.2, MLX Whisper 0.4.3 and ONNX Runtime 1.31.1. The [machine-readable evidence](../evals/python-dependency-audit-2026-10-29.json) retains exact versions and requirement-file hashes. No existing user environment or model weights were modified. CI audits the currently resolved supported dependencies; it cannot establish the state of an arbitrary pre-existing user environment. No model weights or Python environment are silently installed by the app. Audit the actual configured environment when diagnosing an existing installation.
 

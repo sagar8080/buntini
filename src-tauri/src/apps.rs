@@ -2922,7 +2922,8 @@ pub(crate) async fn safari_page() -> Result<Option<(String, String, String)>, St
 }
 
 /// Ends the text of a page that was longer than what was read.
-pub(crate) const PAGE_CUT: &str = "\n\n[The rest of this page wasn't read.]";
+/// Ends text of which only the start was read: a page, a window or an email.
+pub(crate) const PAGE_CUT: &str = "\n\n[The rest wasn't read.]";
 
 /// The email selected in Mail, for "this". Mail must be allowed in Settings → Apps.
 #[derive(Debug, Clone, PartialEq)]
