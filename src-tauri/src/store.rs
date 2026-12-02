@@ -103,6 +103,14 @@ impl Store {
         if settings.avatar == "fox" || settings.avatar == "kyuubi" {
             settings.avatar = "cat".into();
         }
+        // Another build may have saved a coat this renderer has no palette for.
+        if !CAT_COATS.contains(&settings.cat_coat.as_str()) {
+            settings.cat_coat = match settings.cat_coat.as_str() {
+                "chinchilla" => "white",
+                _ => DEFAULT_CAT_COAT,
+            }
+            .into();
+        }
         // Settings no longer show the Whisper folder or speech filter. One that has since
         // moved or been deleted can't be cleared by the user, so it is forgotten here
         // instead of failing every later save; voice then uses Apple's speech.
@@ -1506,6 +1514,34 @@ mod tests {
         assert_eq!(settings.cloud_provider, "cursor");
         assert_eq!(settings.cloud_model, "gpt-5");
         assert!(settings.validate().is_ok(), "the settings still save");
+    }
+    #[test]
+    fn saved_cat_coats_load_and_can_be_saved_again() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        for (saved, expected) in [
+            ("chinchilla", "white"),
+            ("unknown", "ginger"),
+            ("calico", "calico"),
+        ] {
+            let mut raw = serde_json::to_value(Settings::default()).unwrap();
+            raw["catCoat"] = saved.into();
+            raw["catEyes"] = "odd".into();
+            raw["catAccessory"] = "flowers".into();
+            store
+                .db
+                .execute(
+                    "INSERT OR REPLACE INTO preferences VALUES('settings',?1)",
+                    [raw.to_string()],
+                )
+                .unwrap();
+
+            let settings = store.settings().unwrap();
+            assert_eq!(settings.cat_coat, expected);
+            assert_eq!(settings.cat_eyes, "odd");
+            assert_eq!(settings.cat_accessory, "flowers");
+            store.save_settings(&settings).unwrap();
+            assert_eq!(store.settings().unwrap().cat_coat, expected);
+        }
     }
     #[test]
     fn settings_saved_before_pet_customization_get_cat_defaults() {
