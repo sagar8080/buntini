@@ -104,7 +104,7 @@ pub(crate) fn non_action(clause: &str) -> bool {
     is_explanation(clause)
         // "Remind me what I was supposed to buy" asks; "remind me to buy milk" doesn't.
         || ["remind me what", "remind me who", "remind me when", "remind me where", "remind me which", "remind me whether", "remind me if"].iter().any(|s| clause.starts_with(s))
-        || (["don't ", "do not ", "never ", "no need to "]
+        || (["don't ", "don’t ", "do not ", "never ", "no need to "]
             .iter()
             .any(|s| clause.starts_with(s))
             // "Don't let me forget to water the plants" asks for a reminder.
@@ -351,6 +351,122 @@ pub(crate) const NOT_A_DIRECT_COMMAND: [&str; 14] = [
     "add_reminder", "add_calendar_event", "create_note", "draft_email", "reply_email", "send_message", "start_call",
     "update_calendar_event", "reschedule_reminder", "complete_reminder", "append_to_note", "set_timer", "create_saved_search", "create_price_watch",
 ];
+
+/// Words that ask for something to be done to text the user gives after a colon.
+const TEXT_WORK: &[&str] = &[
+    "make", "rewrite", "rephrase", "reword", "fix", "proofread", "summarise", "summarize", "translate",
+    "shorten", "polish", "tidy", "turn", "improve", "edit", "correct", "simplify", "paraphrase", "check",
+    "soften", "tone", "clean",
+];
+
+/// "make this sound less rude: i already told you this twice, read the email": what is
+/// after the colon is the text to work on, not more instructions, and the words before it
+/// are about that text. Such a request asks for nothing beyond the answer.
+pub(crate) fn works_on_supplied_text(prompt: &str) -> bool {
+    let lower = prompt.trim().to_ascii_lowercase();
+    if let Some((language, phrase)) = lower.strip_prefix("in ").and_then(|text| text.split_once(',')) {
+        let words: Vec<_> = language.split_whitespace().collect();
+        if (1..=3).contains(&words.len())
+            && language.chars().all(|ch| ch.is_alphabetic() || ch.is_whitespace() || ch == '-')
+            && ["how would you say ", "how do you say ", "how do i say "]
+                .iter()
+                .any(|cue| phrase.trim_start().strip_prefix(cue).is_some_and(|text| !text.trim().is_empty()))
+        {
+            return true;
+        }
+    }
+    if let Some((at, mark)) = prompt.char_indices().find(|(_, ch)| ['"', '“', '`'].contains(ch)) {
+        let head = prompt[..at].to_lowercase();
+        let tokens = words(request_clause(&head));
+        let close = if mark == '“' { '”' } else { mark };
+        if tokens.len() <= 8
+            && tokens.first().is_some_and(|verb| TEXT_WORK.contains(verb))
+            && !tokens.iter().any(|word| ["and", "then"].contains(word))
+            && prompt[at + mark.len_utf8()..].split_once(close).is_some_and(|(body, tail)| {
+                !body.trim().is_empty()
+                    && !words(&tail.to_lowercase()).iter().any(|word| ["and", "then"].contains(word))
+            })
+        {
+            return true;
+        }
+    }
+    match prompt.split_once(':') {
+        Some((head, body)) => {
+            if head.ends_with(|ch: char| ch.is_ascii_digit()) && body.starts_with(|ch: char| ch.is_ascii_digit()) {
+                return false;
+            }
+            let head = head.to_lowercase();
+            let tokens = words(request_clause(&head));
+            let supplied = matches!(tokens.as_slice(),
+                ["rewrite" | "rephrase" | "reword" | "translate" | "proofread" | "paraphrase" | "shorten" | "soften" | "summarize" | "summarise",
+                 "this", "email" | "message" | "note" | "text", ..])
+                && !tokens.iter().any(|word| ["from", "called", "named", "titled", "above", "selected"].contains(word));
+            tokens.len() <= 8
+                && !body.trim().is_empty()
+                && tokens.first().is_some_and(|verb| TEXT_WORK.contains(verb))
+                && !tokens.iter().any(|word| ["and", "then"].contains(word))
+                && (supplied || !tokens.iter().any(|word| ["note", "notes", "reminder", "email", "mail", "text", "message", "event", "calendar"].contains(word)))
+        }
+        None => false,
+    }
+}
+
+/// The request's own instructions: none when it only works on text it supplies.
+pub(crate) fn without_supplied_text(prompt: &str) -> &str {
+    if works_on_supplied_text(prompt) { "" } else { prompt }
+}
+
+/// Words that hand a request to an account or tool: "use PayPal to …".
+const DELEGATION_VERBS: &[&str] = &["use", "using", "ask", "tell", "have", "get"];
+
+/// "use my card to buy …", "ask PayPal to pay …".
+fn uses_payment_account(tokens: &[&str]) -> bool {
+    let Some((lead, rest)) = tokens.split_first() else { return false };
+    if !DELEGATION_VERBS.contains(lead) {
+        return false;
+    }
+    let Some(at) = rest.iter().position(|word| *word == "to") else { return false };
+    let (instrument, action) = rest.split_at(at);
+    !instrument.is_empty()
+        && (payment_command(&action[1..])
+            || (instrument.iter().any(|word| ["account", "card", "wallet", "paypal", "venmo"].contains(word))
+                && matches!(action, ["to", "buy" | "purchase" | "order" | "transfer", ..])))
+}
+
+/// "pay the bill", "settle the invoice", "make a payment": moving money.
+fn payment_command(tokens: &[&str]) -> bool {
+    match tokens {
+        ["pay", ..] => true,
+        ["settle" | "clear" | "cover" | "process" | "make" | "submit" | "send" | "remit", rest @ ..] => {
+            rest.iter().any(|word| ["payment", "payments", "invoice", "bill", "balance", "dues", "debt"].contains(word))
+                && !rest.first().is_some_and(|word| ["a", "the"].contains(word) && rest.get(1) == Some(&"reminder"))
+                && (!matches!(tokens[0], "make" | "submit" | "send" | "remit" | "process")
+                    || rest.iter().any(|word| ["payment", "payments"].contains(word)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether a request asks for a payment anywhere in it, which Buntini never makes: not a
+/// question about one, a negated one or one in text the user supplied to work on.
+pub(crate) fn requests_payment(prompt: &str) -> bool {
+    unquoted(without_supplied_text(prompt)).split([';', '\n', '.', '!', '?', ',']).any(|clause| {
+        let request = request_clause(clause);
+        if non_action(request) {
+            return false;
+        }
+        let payment = |text: &str| {
+            let text = text.trim_start();
+            let tokens = words(request_clause(text.strip_prefix("then ").unwrap_or(text)));
+            payment_command(&tokens) || uses_payment_account(&tokens)
+        };
+        let sequence = request.replace(" and then ", ";").replace(" then ", ";");
+        sequence.split(';').any(payment)
+            || (words(request).first().is_some_and(|word| {
+                DELEGATION_VERBS.contains(word) || ["find", "check", "read", "open", "look", "show"].contains(word)
+            }) && request.split(" and ").skip(1).any(payment))
+    })
+}
 
 pub(crate) fn requested_actions(prompt: &str) -> (Vec<&'static str>, bool) {
     // "Follow up with Ana until she replies" asks for a goal now; each follow-up is a
@@ -1373,23 +1489,32 @@ pub fn unknown_personal_fact(prompt: &str, known: &str, steps: &[Step]) -> Optio
 
 /// Streams an answer to the window a sentence at a time, each one checked the way the
 /// final answer is: a sentence stating unread calendar, reminder or email facts is never
-/// shown or spoken. After the first such sentence nothing more streams; the checked final
-/// answer replaces what was shown when the task finishes.
+/// shown or spoken, nor is one that reads Buntini's own instructions back. After the first
+/// such sentence nothing more streams; the checked final answer replaces what was shown
+/// when the task finishes.
 pub struct StreamGate {
     large: bool,
     prompt: String,
     steps: Vec<Step>,
+    rules: String,
+    released: String,
     held: String,
     stopped: bool,
 }
 
 impl StreamGate {
     pub fn new(prompt: &str, steps: &[Step]) -> Self {
-        Self { large: false, prompt: prompt.into(), steps: steps.to_vec(), held: String::new(), stopped: false }
+        Self { large: false, prompt: prompt.into(), steps: steps.to_vec(), rules: String::new(), released: String::new(), held: String::new(), stopped: false }
     }
 
     pub fn for_large_brain(prompt: &str, steps: &[Step]) -> Self {
         Self { large: true, ..Self::new(prompt, steps) }
+    }
+
+    /// The instructions a streamed reply must not read back (see `repeats_instructions`).
+    pub fn rules(mut self, instructions: &str) -> Self {
+        self.rules = instructions.into();
+        self
     }
 
     /// The text ready to show after `token` arrives: whole sentences that pass.
@@ -1415,14 +1540,38 @@ impl StreamGate {
     fn release(&mut self, ready: String) -> Option<String> {
         let mut shown = String::new();
         for part in sentences(&ready) {
-            if grounded(&self.prompt, part, &self.steps, self.large) != part {
+            let so_far = format!("{}{shown}{part}", self.released);
+            if grounded(&self.prompt, part, &self.steps, self.large) != part || repeats_instructions(&so_far, &self.rules, &self.prompt) {
                 self.stopped = true;
                 break;
             }
             shown.push_str(part);
         }
+        self.released.push_str(&shown);
         (!shown.is_empty()).then_some(shown)
     }
+}
+
+/// Whether a reply repeats Buntini's own instructions: eight or more words in a row from
+/// them that the user didn't say. Small models sometimes answer a vague "okay" by reading
+/// their rules back. Only the fixed instructions count, never the user's screen, files or
+/// memories, which a reply may rightly quote.
+pub fn repeats_instructions(answer: &str, instructions: &str, prompt: &str) -> bool {
+    const RUN: usize = 8;
+    let words = |text: &str| text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let runs = |text: &str| words(text).windows(RUN).map(|run| run.join(" ")).collect::<std::collections::HashSet<_>>();
+    let (rules, asked) = (runs(instructions), runs(prompt));
+    words(answer).windows(RUN).any(|run| {
+        let run = run.join(" ");
+        rules.contains(&run) && !asked.contains(&run)
+    })
+}
+
+/// What to say instead of a reply that repeated the instructions.
+pub fn instead_of_instructions(prompt: &str) -> String {
+    let said = prompt.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let acknowledged = ["ok", "okay", "copy", "got it", "cool", "sure", "alright", "fine", "thanks", "thank you", "k", "yes", "yep"].contains(&said.as_str());
+    if acknowledged { "Okay.".into() } else { "Sorry, I didn’t follow that. What would you like me to do?".into() }
 }
 
 /// Validate a final response, replacing untrusted success narration with actual
@@ -1584,6 +1733,25 @@ pub fn validate_answer(prompt: &str, text: &str, steps: &[Step]) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_that_reads_the_rules_back_is_caught_but_quoting_the_user_is_not() {
+        let rules = "Use only the supplied tools. Not allowed yet: System Settings. If they ask for one of those, say they can allow it in Settings → Apps.";
+        let leak = "Hey Sagar! Here's the information you requested: Not allowed yet: System Settings. If they ask for one of those, say they can allow it in Settings → Apps.";
+        assert!(repeats_instructions(leak, rules, "Copy."));
+        assert!(!repeats_instructions("System Settings isn’t allowed yet. You can allow it in Settings → Apps.", rules, "change my wallpaper"));
+        assert!(!repeats_instructions("Hey Sagar! What can I do for you today?", rules, "Hey Buntini"));
+        // The user's own words, read back, are fine.
+        assert!(!repeats_instructions("You said: if they ask for one of those, say they can allow it.", rules, "Repeat this: if they ask for one of those, say they can allow it."));
+        for mut gate in [StreamGate::new("Copy.", &[]).rules(rules), StreamGate::for_large_brain("Copy.", &[]).rules(rules)] {
+            assert_eq!(gate.push("Hey Sagar! Here's what I have. Not allowed yet: System Settings. ").as_deref(), Some("Hey Sagar! Here's what I have. Not allowed yet: System Settings."));
+            assert_eq!(gate.push("If they ask for one of those, say they can allow it in Settings. "), None, "the run of the rules is held back");
+            assert_eq!(gate.finish(), None);
+        }
+        assert_eq!(instead_of_instructions("Copy."), "Okay.");
+        assert_eq!(instead_of_instructions("okay"), "Okay.");
+        assert_eq!(instead_of_instructions("what's up with my mac"), "Sorry, I didn’t follow that. What would you like me to do?");
+    }
     use serde_json::json;
 
     #[test]

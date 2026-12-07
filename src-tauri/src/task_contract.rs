@@ -268,6 +268,14 @@ fn pair_of_my(words: &[&str]) -> bool {
     words.windows(2).any(|pair| pair[0] == "my" && ["morning", "afternoon", "evening"].contains(&pair[1]))
 }
 
+/// “Read my insurance renewal file” names the document and its kind separately.
+fn named_file_query(clause: &str) -> Option<&str> {
+    let title = ["read my ", "check my ", "find my ", "open my "].iter()
+        .find_map(|prefix| clause.strip_prefix(prefix))?;
+    let title = title.strip_suffix(" file").or_else(|| title.strip_suffix(" document"))?.trim();
+    (!title.is_empty() && title.len() <= 200 && !title.contains(" and ")).then_some(title)
+}
+
 fn clauses(goal: &str) -> Vec<String> {
     let text = completion::joined_edit_lists(&completion::unquoted(
         &goal.replace("Additional details: ", "\n"),
@@ -662,8 +670,11 @@ fn verified_read(step: &Step) -> bool {
             .is_some_and(Value::is_array)
             && evidence["kind"] == "memory",
         SuccessVerifier::ScopedFileResults => {
+            // A controller-bound search keeps its planning provenance beside the compact
+            // result. Old compact journals stored that string directly.
+            let result = evidence.get("result").filter(|_| evidence["planningSource"].is_object()).unwrap_or(evidence);
             evidence.get("files").is_some_and(Value::is_array)
-                || evidence.as_str().is_some_and(|s| !s.trim().is_empty())
+                || result.as_str().is_some_and(|s| !s.trim().is_empty())
         }
         SuccessVerifier::SystemSnapshot => {
             evidence.as_object().is_some_and(|o| !o.is_empty())
@@ -1061,6 +1072,8 @@ impl TaskContract {
                     } else {
                         days.iter().map(|day| json!({"day":day})).collect()
                     }
+                } else if let Some(query) = named_file_query(&clause).filter(|_| reads == ["search_files"]) {
+                    vec![json!({"query":query})]
                 } else if let Some(intent) = search {
                     vec![json!({"query":intent.query})]
                 } else {
@@ -1158,7 +1171,9 @@ impl TaskContract {
             // still use figures everyone knows ("seconds in a day": 24*60*60).
             let figures = crate::decision::states_figures(&plain) || self.outcomes.iter().any(|outcome| outcome.kind == "read");
             if figures || tool == "calculate" {
-                self.push_outcome("read", "Compute the requested result from supplied quantities, labels and constraints using the fixed operation", vec![tool.into()], json!({}), vec![]);
+                let args = (tool == "scale_quantities").then(|| crate::structured_math::supplied_quantities(goal)).flatten();
+                let fields = args.as_ref().and_then(Value::as_object).map(|fields| fields.keys().cloned().collect()).unwrap_or_default();
+                self.push_outcome("read", "Compute the requested result from supplied quantities, labels and constraints using the fixed operation", vec![tool.into()], args.unwrap_or(json!({})), fields);
             }
         }
         if !completion::receipt_only_goal(goal) {

@@ -402,6 +402,10 @@ pub async fn this_context(
     settings: &Settings,
     locality: Locality,
 ) -> ThisContext {
+    // "Reword this: please open this email": the text is the user's, not the screen's.
+    if crate::completion::works_on_supplied_text(prompt) {
+        return ThisContext::Nothing;
+    }
     let on_screen = plainly_on_screen(prompt);
     let Some(snapshot) = snapshot
         .filter(|_| mentions_this(prompt) && (on_screen || !carries_its_own_text(prompt)))
@@ -608,6 +612,13 @@ mod tests {
         let settings = Settings::default();
         let selected = snapshot("com.apple.Notes", "Groceries", "Oat milk, eggs", false);
         let seen = this_context("summarise this", Some(&selected), &settings, Locality::OnDevice).await;
+        for prompt in [
+            "Reword this: Please open this email",
+            "Translate this to French: Please read this selection",
+            "Translate this message into French: Please open this email and sign it.",
+        ] {
+            assert_eq!(this_context(prompt, Some(&selected), &settings, Locality::OnDevice).await, ThisContext::Nothing, "{prompt}");
+        }
         assert_eq!(
             seen,
             ThisContext::Seen(Referent::Selection { app: "Notes".into(), text: "Oat milk, eggs".into(), mail: None })

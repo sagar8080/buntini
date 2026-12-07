@@ -119,6 +119,15 @@ fn named_sources(clause: &str) -> Vec<&'static str> {
     named
 }
 
+/// A saved preference is part of the answer context, separate from connected apps.
+pub(crate) fn requests_preference(goal: &str) -> bool {
+    let plain = crate::completion::unquoted(goal);
+    let words: Vec<_> = plain.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let saved = words.iter().enumerate().any(|(at, word)| *word == "saved"
+        && words[at + 1..].iter().take(3).any(|w| matches!(*w, "memory" | "memories" | "preference" | "preferences")));
+    saved || words.windows(2).any(|pair| matches!(pair, ["my", "favorite" | "favourite" | "preferred"] | ["i", "prefer"]))
+}
+
 /// A question about the user's own things, by its shape: "how long is my streak", "where do
 /// I go for my 1:1". On-device, a model told these are general makes up the answer, so when
 /// it says so the apps are read anyway, and a miss says it wasn't found.

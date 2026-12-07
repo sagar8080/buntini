@@ -26,7 +26,7 @@ pub const RESOURCE: &str = "https://api.openai.com/v1";
 const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
-const CALLBACK_PATH: &str = "/auth/callback";
+pub(crate) const CALLBACK_PATH: &str = "/auth/callback";
 /// Where the session lives in the Keychain (alongside API keys, under its own name).
 pub const KEYCHAIN_ID: &str = "chatgpt";
 
@@ -49,7 +49,7 @@ impl Session {
     }
 }
 
-fn random(bytes: usize) -> Result<String, String> {
+pub(crate) fn random(bytes: usize) -> Result<String, String> {
     let mut buffer = vec![0u8; bytes];
     getrandom::fill(&mut buffer).map_err(|_| "Couldn’t prepare a secure sign-in.".to_string())?;
     Ok(URL_SAFE_NO_PAD.encode(buffer))
@@ -130,13 +130,12 @@ fn forget() -> Result<(), String> {
     crate::web::set_credential(KEYCHAIN_ID, "")
 }
 
-/// The claims Buntini relies on from the ID token. It arrives straight from the token
-/// endpoint over TLS, so (as OpenID Connect allows for that case) the issuer is trusted
-/// through TLS; the audience, expiry and nonce are still checked.
-pub fn verify_id_token(
+/// The claims Buntini relies on from the ID token: its issuer, audience, expiry and, at
+/// sign-in, the nonce. Its signature is checked first (`verify_id_token_signature`).
+fn id_token_claims(
     token: &str,
     client_id: &str,
-    nonce: &str,
+    nonce: Option<&str>,
 ) -> Result<(String, String), String> {
     let payload = token
         .split('.')
@@ -162,7 +161,7 @@ pub fn verify_id_token(
     if claims["iss"] != ISSUER
         || !audience_ok
         || !authorized_party_ok
-        || claims["nonce"] != nonce
+        || nonce.is_some_and(|nonce| claims["nonce"] != nonce)
         || claims["exp"].as_i64().unwrap_or(0) <= now()
     {
         return Err("ChatGPT’s sign-in didn’t check out. Please try again.".into());
@@ -175,6 +174,45 @@ pub fn verify_id_token(
         sub.to_string(),
         claims["email"].as_str().unwrap_or("").to_string(),
     ))
+}
+
+/// The ID token was signed by OpenAI: RS256 with the one published key it names.
+fn verify_id_token_signature(token: &str, jwks: &serde_json::Value) -> Result<(), String> {
+    let invalid = || "ChatGPT’s sign-in signature didn’t check out. Please try again.".to_string();
+    let (signed, signature) = token.rsplit_once('.').ok_or_else(invalid)?;
+    let (header, payload) = signed.split_once('.').ok_or_else(invalid)?;
+    if payload.is_empty() || payload.contains('.') {
+        return Err(invalid());
+    }
+    let decode = |encoded: &str| URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid());
+    let header: serde_json::Value = serde_json::from_slice(&decode(header)?).map_err(|_| invalid())?;
+    if header["alg"] != "RS256" || header.get("crit").is_some() {
+        return Err(invalid());
+    }
+    let kid = header["kid"].as_str().filter(|id| !id.is_empty()).ok_or_else(invalid)?;
+    let mut keys = jwks["keys"].as_array().ok_or_else(invalid)?.iter().filter(|key| {
+        key["kid"] == kid
+            && key["kty"] == "RSA"
+            && key.get("use").is_none_or(|value| value == "sig")
+            && key.get("alg").is_none_or(|value| value == "RS256")
+    });
+    let key = keys.next().filter(|_| keys.next().is_none()).ok_or_else(invalid)?;
+    let n = decode(key["n"].as_str().ok_or_else(invalid)?)?;
+    let e = decode(key["e"].as_str().ok_or_else(invalid)?)?;
+    ring::signature::RsaPublicKeyComponents { n: &n, e: &e }
+        .verify(&ring::signature::RSA_PKCS1_2048_8192_SHA256, signed.as_bytes(), &decode(signature)?)
+        .map_err(|_| invalid())
+}
+
+/// OpenAI's current signing keys, from the address its own discovery document gives.
+async fn openai_signing_keys(client: &reqwest::Client) -> Result<serde_json::Value, String> {
+    let discovery = crate::integrations::json_response(client.get(DISCOVERY).send().await, "ChatGPT", 65_536).await?;
+    let keys_url = discovery["jwks_uri"]
+        .as_str()
+        .and_then(auth_endpoint)
+        .filter(|_| discovery["issuer"] == ISSUER)
+        .ok_or("ChatGPT didn’t provide a trusted signing key endpoint.")?;
+    crate::integrations::json_response(client.get(keys_url).send().await, "ChatGPT", 65_536).await
 }
 
 #[derive(Debug, PartialEq)]
@@ -233,6 +271,28 @@ pub fn parse_callback(request_line: &str) -> Option<Callback> {
 static CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 static SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+/// The one sign-in under way, from before the browser opens until it is saved or given up:
+/// Cancel reaches it the whole time.
+struct SignInAttempt(Arc<AtomicBool>);
+
+impl SignInAttempt {
+    fn begin() -> Result<Self, String> {
+        let mut pending = CANCEL.lock().unwrap();
+        if pending.is_some() {
+            return Err("Finish or cancel the current ChatGPT sign-in first.".into());
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *pending = Some(cancelled.clone());
+        Ok(Self(cancelled))
+    }
+}
+
+impl Drop for SignInAttempt {
+    fn drop(&mut self) {
+        *CANCEL.lock().unwrap() = None;
+    }
+}
+
 pub fn cancel_sign_in() {
     if let Some(flag) = CANCEL.lock().unwrap().as_ref() {
         flag.store(true, Ordering::SeqCst);
@@ -243,7 +303,7 @@ const PAGE: &str = "<!doctype html><meta charset=utf-8><title>Buntini</title><bo
 
 /// Waits for the browser to come back to the loopback address, answering it with a
 /// short page. Other requests (such as a favicon) get a 404.
-async fn wait_for_callback(
+pub(crate) async fn wait_for_callback(
     listener: tokio::net::TcpListener,
     cancel: Arc<AtomicBool>,
     expected_state: &str,
@@ -351,11 +411,16 @@ fn session_from(
         .map(str::to_string)
         .or_else(|| previous.map(|session| session.id_token.clone()))
         .unwrap_or_default();
-    let (sub, email) = match (nonce, previous) {
-        (Some(nonce), _) => verify_id_token(&id_token, client_id, nonce)?,
-        (None, Some(previous)) => (previous.sub.clone(), previous.email.clone()),
-        (None, None) => return Err("ChatGPT sign-in is incomplete.".into()),
+    let (sub, email) = if nonce.is_some() || response.get("id_token").is_some() {
+        id_token_claims(&id_token, client_id, nonce)?
+    } else if let Some(previous) = previous {
+        (previous.sub.clone(), previous.email.clone())
+    } else {
+        return Err("ChatGPT sign-in is incomplete.".into());
     };
+    if previous.is_some_and(|previous| previous.sub != sub) {
+        return Err(OTHER_ACCOUNT.into());
+    }
     let scopes = response["scope"]
         .as_str()
         .map(|scope| scope.split_whitespace().map(str::to_string).collect())
@@ -378,8 +443,11 @@ fn session_from(
     })
 }
 
+const OTHER_ACCOUNT: &str = "ChatGPT returned a different account. Please try again.";
+
 /// Opens ChatGPT's sign-in in the browser and waits for the user to finish.
 pub async fn sign_in(host_id: &str, saved_client_id: Option<String>) -> Result<Session, String> {
+    let attempt = SignInAttempt::begin()?;
     let generation = SESSION_GENERATION.load(Ordering::SeqCst);
     let listener = match tokio::net::TcpListener::bind("127.0.0.1:1455").await {
         Ok(listener) => listener,
@@ -410,15 +478,14 @@ pub async fn sign_in(host_id: &str, saved_client_id: Option<String>) -> Result<S
         params.push(("agent_name_hint", "Buntini".into()));
     }
     let url = reqwest::Url::parse_with_params(AUTHORIZE, &params).map_err(|e| e.to_string())?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    *CANCEL.lock().unwrap() = Some(cancel.clone());
+    if attempt.0.load(Ordering::SeqCst) {
+        return Err("Sign-in was cancelled.".into());
+    }
     std::process::Command::new("/usr/bin/open")
         .arg(url.as_str())
         .status()
         .map_err(|_| "Couldn’t open your browser.".to_string())?;
-    let callback = wait_for_callback(listener, cancel, &state).await;
-    *CANCEL.lock().unwrap() = None;
-    let callback = callback?;
+    let callback = wait_for_callback(listener, attempt.0.clone(), &state).await?;
     if callback.state != state {
         return Err("Sign-in didn’t match this request. Please try again.".into());
     }
@@ -460,15 +527,19 @@ pub async fn sign_in(host_id: &str, saved_client_id: Option<String>) -> Result<S
             format!("ChatGPT sign-in failed ({status}).")
         });
     }
-    let session = session_from(
-        &serde_json::from_str(&body).map_err(|_| "ChatGPT returned an unreadable sign-in.")?,
-        &issued,
-        Some(&nonce),
-        None,
-    )?;
+    let response: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "ChatGPT returned an unreadable sign-in.")?;
+    let id_token = response["id_token"].as_str().ok_or("ChatGPT didn’t return an identity token.")?;
+    verify_id_token_signature(id_token, &openai_signing_keys(&client()?).await?)?;
+    let session = session_from(&response, &issued, Some(&nonce), None)?;
     let _guard = REFRESHING.lock().await;
-    if SESSION_GENERATION.load(Ordering::SeqCst) != generation {
+    // Held to the save, so a Cancel pressed now is either seen here or comes after it.
+    let _pending = CANCEL.lock().unwrap();
+    if attempt.0.load(Ordering::SeqCst) || SESSION_GENERATION.load(Ordering::SeqCst) != generation {
         return Err("Sign-in was cancelled.".into());
+    }
+    if load().is_some_and(|previous| previous.client_id == issued && previous.sub != session.sub) {
+        return Err(OTHER_ACCOUNT.into());
     }
     save(&session)?;
     Ok(session)
@@ -479,16 +550,20 @@ static REFRESHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// A usable access token, refreshing it shortly before it expires. Only one refresh runs
 /// at a time, because each one replaces the refresh token.
 pub async fn access_token() -> Result<String, String> {
+    const NO_PLAN: &str = "Your ChatGPT sign-in doesn’t allow Buntini to use your plan. Sign in again and allow plan usage.";
     let _guard = REFRESHING.lock().await;
     let session =
         load().ok_or("Sign in with ChatGPT in Settings → Brain to use your ChatGPT plan.")?;
     if !session.plan_allowed() {
-        return Err("Your ChatGPT sign-in doesn’t allow Buntini to use your plan. Sign in again and allow plan usage.".into());
+        return Err(NO_PLAN.into());
     }
     if session.expires_at - 120 > now() {
         return Ok(session.access_token);
     }
-    let response = client()?
+    let client = client()?;
+    // The keys come first: the refresh below replaces the refresh token.
+    let keys = openai_signing_keys(&client).await?;
+    let response = client
         .post(TOKEN)
         .form(&[
             ("grant_type", "refresh_token"),
@@ -522,13 +597,17 @@ pub async fn access_token() -> Result<String, String> {
             "ChatGPT couldn’t renew your sign-in right now ({status}). Try again in a moment."
         ));
     }
-    let refreshed = session_from(
-        &serde_json::from_str(&body).map_err(|_| "ChatGPT returned an unreadable sign-in.")?,
-        &session.client_id,
-        None,
-        Some(&session),
-    )?;
+    let response: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "ChatGPT returned an unreadable sign-in.")?;
+    if let Some(id_token) = response.get("id_token") {
+        verify_id_token_signature(id_token.as_str().ok_or("ChatGPT returned an unreadable identity token.")?, &keys)?;
+    }
+    let refreshed = session_from(&response, &session.client_id, None, Some(&session))?;
     save(&refreshed)?;
+    // A refresh can come back with less than was allowed at sign-in.
+    if !refreshed.plan_allowed() {
+        return Err(NO_PLAN.into());
+    }
     Ok(refreshed.access_token)
 }
 
@@ -554,7 +633,7 @@ pub async fn sign_out() -> Result<bool, String> {
         )
         .await
         .ok()?;
-        let endpoint = revocation_endpoint(discovery["revocation_endpoint"].as_str()?)?;
+        let endpoint = auth_endpoint(discovery["revocation_endpoint"].as_str()?)?;
         let response = client()
             .ok()?
             .post(endpoint)
@@ -575,7 +654,7 @@ pub async fn sign_out() -> Result<bool, String> {
 
 /// Discovery may describe endpoints, but it cannot change the origin to which
 /// this app discloses a refresh token (or downgrade transport to plain HTTP).
-fn revocation_endpoint(raw: &str) -> Option<reqwest::Url> {
+fn auth_endpoint(raw: &str) -> Option<reqwest::Url> {
     let endpoint = reqwest::Url::parse(raw).ok()?;
     (endpoint.scheme() == "https"
         && endpoint.host_str() == Some("auth.openai.com")
@@ -821,7 +900,7 @@ mod tests {
 
     #[test]
     fn revocation_cannot_send_refresh_tokens_to_another_origin() {
-        assert!(revocation_endpoint("https://auth.openai.com/oauth/revoke").is_some());
+        assert!(auth_endpoint("https://auth.openai.com/oauth/revoke").is_some());
         for endpoint in [
             "http://auth.openai.com/oauth/revoke",
             "https://evil.example/revoke",
@@ -830,12 +909,54 @@ mod tests {
             "https://user@auth.openai.com/revoke",
             "https://auth.openai.com/revoke#fragment",
         ] {
-            assert!(revocation_endpoint(endpoint).is_none(), "{endpoint}");
+            assert!(auth_endpoint(endpoint).is_none(), "{endpoint}");
         }
     }
 
     #[test]
+    fn id_token_signature_requires_the_trusted_key_and_original_payload() {
+        // An ephemeral RSA key signed this fixture. Only its public modulus is retained.
+        let modulus = concat!(
+            "l0gXh7Ekiq7Md_x4cUYiQSOKJ0am75sxfAUbTtNMIasDV1d6j2lbHh-ZNZkiKn8Dtrde5NMm",
+            "DTzoebg65Iu37j3-83A3qpRPCThpyDQrYnjrNjiMDVmhHeaXbGZTiKFqNxwKumQnS1Nw69Up",
+            "bGkhspCMF2b_o9lPhx2y7Iv40f76A50YMO7Xvj0t1Eys-3uJTTHE8O_ee8pWkDqdbQ3mu0O",
+            "59Tf3n4QlmSH33HzHKw8L223K2MWcJSUUexSK7XNhs4tQga3-J62u8sp-cbzB_BCjmQ9J20o",
+            "_oz2qXQ_H2mv6fk4-WwiMPyHpqROSow_h57PUVXn-Xo1q-aumnYed9w",
+        );
+        let fixture = concat!(
+            "eyJhbGciOiJSUzI1NiIsImtpZCI6InJlbGVhc2UtdGVzdCJ9.eyJmaXh0dXJlIjp0cnVlfQ.",
+            "hG0k9-0JDthk0zllvlKI9e3P9zyv7toXskqDBgPMq7VXNB60IuA6lqu7Tv3S1SSS0qgE9m5",
+            "jmAHslr5_0cpdUGfW9Iul4z_AWYEnJtiOcqcSQejfwuywMfrDI1kCZr0eY7IV6zXvy-iBuQ",
+            "gwuOnZ3g7LCLF9lt4w06wbvM8wI2kAXfyPR7VxhGicFh14g6AD-YCgAMFWFbWKua1PPLnUYv",
+            "C8HJpvz3nd-Inq8k0smZluztCvFLzmDdCNO5u6hFxyRtn3-vyXhOx7wkafsrx5YMxiz7-K",
+            "SfN_KzzSSD8jC-XKHajzeu0hi_hTAmfZwA51Cc-Cfgs4DCFOAJUcS5PsGA",
+        );
+        let key = serde_json::json!({"kid":"release-test", "kty":"RSA", "use":"sig", "n":modulus, "e":"AQAB"});
+        let keys = serde_json::json!({"keys":[key]});
+        assert!(verify_id_token_signature(fixture, &keys).is_ok());
+        let altered = fixture.replace("eyJmaXh0dXJlIjp0cnVlfQ", "eyJmaXh0dXJlIjpmYWxzZX0");
+        assert!(verify_id_token_signature(&altered, &keys).is_err());
+        assert!(verify_id_token_signature(fixture, &serde_json::json!({"keys":[]})).is_err());
+        let duplicate = serde_json::json!({"keys":[keys["keys"][0], keys["keys"][0]]});
+        assert!(verify_id_token_signature(fixture, &duplicate).is_err());
+        let unsigned = fixture.replace("eyJhbGciOiJSUzI1NiIsImtpZCI6InJlbGVhc2UtdGVzdCJ9", "eyJhbGciOiJub25lIiwia2lkIjoicmVsZWFzZS10ZXN0In0");
+        assert!(verify_id_token_signature(&unsigned, &keys).is_err(), "alg none");
+    }
+
+    #[test]
+    fn one_sign_in_at_a_time_and_cancel_reaches_it_until_it_ends() {
+        let attempt = SignInAttempt::begin().unwrap();
+        assert!(SignInAttempt::begin().is_err());
+        cancel_sign_in();
+        assert!(attempt.0.load(Ordering::SeqCst));
+        drop(attempt);
+        assert!(CANCEL.lock().unwrap().is_none());
+        drop(SignInAttempt::begin().unwrap());
+    }
+
+    #[test]
     fn id_tokens_must_match_this_sign_in() {
+        let verify_id_token = |token: &str, client_id: &str, nonce: &str| id_token_claims(token, client_id, Some(nonce));
         // Made fresh, as a real sign-in makes them, rather than written into the test.
         let nonce = uuid::Uuid::new_v4().to_string();
         let other = uuid::Uuid::new_v4().to_string();
@@ -901,6 +1022,12 @@ mod tests {
             ("a2", "r2", "user-1")
         );
         assert!(refreshed.expires_at > now() + 3500 && refreshed.plan_allowed());
+        // A refresh that names someone else is never taken as this account.
+        let other = jwt(serde_json::json!({"iss": ISSUER, "aud": "oaiapp_1", "exp": now() + 600, "sub": "user-2"}));
+        let switched = session_from(&serde_json::json!({"access_token": "a2", "refresh_token": "r2", "id_token": other}), "oaiapp_1", None, Some(&first));
+        assert_eq!(switched.unwrap_err(), OTHER_ACCOUNT);
+        let same = jwt(serde_json::json!({"iss": ISSUER, "aud": "oaiapp_1", "exp": now() + 600, "sub": "user-1"}));
+        assert!(session_from(&serde_json::json!({"access_token": "a2", "refresh_token": "r2", "id_token": same}), "oaiapp_1", None, Some(&first)).is_ok());
         for expiry in [i64::MAX, 0, -1] {
             assert!(session_from(
                 &serde_json::json!({"access_token": "a2", "expires_in": expiry}),

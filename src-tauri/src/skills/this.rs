@@ -106,11 +106,7 @@ pub async fn run(command: Command, context: &Context<'_>) -> Result<Outcome, Str
         Referent::Mail(mail) => Ok(Outcome::Page {
             kind: "email",
             title: format!("{} — from {}, {}", mail.subject, mail.sender, mail.received),
-            text: if mail.truncated {
-                format!("{}\n(Only the opening of this email was read.)", mail.text)
-            } else {
-                mail.text
-            },
+            text: if mail.truncated { format!("{}{}", mail.text, crate::apps::PAGE_CUT) } else { mail.text },
             share: Share::Mail,
         }),
         Referent::Page { .. } => browser::run(browser::Command::Page, context).await,

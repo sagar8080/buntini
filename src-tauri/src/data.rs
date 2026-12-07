@@ -265,7 +265,9 @@ where
     state
         .index_cancel
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    crate::local_setup::erase(state);
+    if let Err(error) = crate::local_setup::erase(state) {
+        failures.push(error);
+    }
     if let Err(error) = crate::mail::erase().await {
         failures.push(error);
     }
@@ -282,6 +284,9 @@ where
         if let Err(error) = crate::login::apply(false) {
             failures.push(error);
         }
+    }
+    if let Err(error) = crate::mastodon::erase(&state.data_dir, &mut clear_credential) {
+        failures.push(error);
     }
     for provider in ["brave", "tavily", "ebay", "duffel"]
         .into_iter()
@@ -386,6 +391,8 @@ mod tests {
     async fn full_erasure_clears_disposable_state_and_attempts_every_credential() {
         let (_dir, state) = fixture_state();
         let recording = seed_private_state(&state);
+        let account_path = state.data_dir.join("mastodon.json");
+        std::fs::write(&account_path, b"fixture account").unwrap();
         let calls = std::cell::RefCell::new(Vec::new());
         erase_with_services(
             "delete everything",
@@ -419,6 +426,7 @@ mod tests {
             [
                 "sign_out",
                 "profiles",
+                "mastodon",
                 "brave",
                 "tavily",
                 "ebay",
@@ -449,6 +457,7 @@ mod tests {
         assert!(state.approvals.lock().unwrap().is_empty());
         assert!(state.active.lock().unwrap().is_empty());
         assert!(state.config_gate.try_lock().is_ok());
+        assert!(!account_path.exists());
         assert!(!recording.exists());
         assert!(recording.with_file_name("unrelated-file.txt").exists());
         assert!(!state.data_dir.join("logs").exists());
@@ -484,6 +493,25 @@ mod tests {
         let mut after = state.store.lock().unwrap().settings().unwrap();
         after.user_name = "After".into();
         assert!(crate::controller::save_settings_in(&state, after).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_download_that_began_before_an_erase_cannot_save_its_model_after_it() {
+        let (dir, state) = fixture_state();
+        let began = state.erasures.load(std::sync::atomic::Ordering::SeqCst);
+        // Delete everything runs while the model downloads.
+        state.erasures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let model = dir.path().join("local-brain/model");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(model.join("config.json"), "{}").unwrap();
+        let mut settings = state.store.lock().unwrap().settings().unwrap();
+        settings.model_path = model.to_string_lossy().into();
+        let refused = crate::controller::save_settings_since(&state, settings.clone(), began).await;
+        let error = refused.unwrap_err();
+        assert!(error.contains("erased"), "{error}");
+        assert!(state.store.lock().unwrap().settings().unwrap().model_path.is_empty());
+        let now = state.erasures.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(crate::controller::save_settings_since(&state, settings, now).await.is_ok());
     }
 
     #[tokio::test]
@@ -549,7 +577,7 @@ mod tests {
         }
         assert_eq!(
             calls.borrow().len(),
-            22,
+            23,
             "a failed credential never skips the remaining services"
         );
         assert!(state.store.lock().unwrap().memories().unwrap().is_empty());

@@ -6,7 +6,7 @@
 A little cat that lives on your screen, chats with you, notices what you’re working on, and helps out, using the AI you choose.
 
 [![CI](https://github.com/sagar8080/buntini/actions/workflows/ci.yml/badge.svg)](https://github.com/sagar8080/buntini/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/sagar8080/buntini?include_prereleases&label=release)](https://github.com/sagar8080/buntini/releases)
+[![Release](https://img.shields.io/github/v/release/sagar8080/buntini?label=release)](https://github.com/sagar8080/buntini/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![macOS 13+ on Apple silicon](https://img.shields.io/badge/macOS-13%2B%20·%20Apple%20silicon-black)
 
@@ -31,9 +31,7 @@ A little cat that lives on your screen, chats with you, notices what you’re wo
 
 Buntini needs an Apple silicon Mac with macOS 13 or later. Apple Intelligence needs macOS 26.
 
-The latest release is **v0.2.0**, Developer ID signed and notarized by CI. Some features still await testing on more Macs and with cloud brains; see the [production readiness checklist](docs/production-readiness.md). Earlier ad-hoc builds are development previews.
-
-1. Download **Buntini-macOS-arm64.dmg** from the [latest release](https://github.com/sagar8080/buntini/releases).
+1. Download **Buntini-macOS-arm64.dmg** from the [latest public release](https://github.com/sagar8080/buntini/releases/latest).
 2. Open it and drag **Buntini** to **Applications**.
 3. Open Buntini. A public release should pass Gatekeeper with its Developer ID signature and notarization ticket. A Gatekeeper rejection is a release failure to investigate.
 
@@ -69,7 +67,7 @@ npm run desktop      # run the app with live reload
 ./scripts/check.sh   # build and run every test
 ```
 
-Every push runs the checks in [GitHub Actions](.github/workflows/ci.yml). A version-matching tag such as `v0.2.1` requires all checks and dependency audits, a Developer ID certificate and Apple notarization, then prepares a **draft** release with a disk image, zip, build metadata and checksums. A maintainer publishes it after final device acceptance. Prerelease tags must match the prerelease version in all manifests. See the [release runbook](docs/production-readiness.md).
+Pull requests and pushes to `main` run the checks in [GitHub Actions](.github/workflows/ci.yml). A version-matching tag such as `v0.2.1` requires all checks and dependency audits, a Developer ID certificate and Apple notarization, then prepares a **draft** release with a disk image, zip, build metadata and checksums. A maintainer publishes it after final device acceptance. Prerelease tags must match the prerelease version in all manifests. See the [release runbook](docs/production-readiness.md).
 
 | Folder | What’s inside |
 | --- | --- |

@@ -212,8 +212,9 @@ pub(crate) fn download_client() -> Result<reqwest::Client, String> {
         .map_err(|_| "Buntini couldn’t prepare a secure connection.".to_string())
 }
 
-/// One attempt at the rest of a file, appending to `part` from where it stopped.
-async fn fetch_once(client: &reqwest::Client, url: &str, part: &Path, cancel: &AtomicBool, progress: &mut (impl FnMut(u64) + Send)) -> Result<(), Fetch> {
+/// One attempt at the rest of a file, appending to `part` from where it stopped, never past
+/// its pinned length.
+async fn fetch_once(client: &reqwest::Client, url: &str, part: &Path, bytes: u64, cancel: &AtomicBool, progress: &mut (impl FnMut(u64) + Send)) -> Result<(), Fetch> {
     let have = tokio::fs::metadata(part).await.map(|meta| meta.len()).unwrap_or(0);
     let mut request = client.get(url);
     if have > 0 {
@@ -251,6 +252,11 @@ async fn fetch_once(client: &reqwest::Client, url: &str, part: &Path, cancel: &A
             return Err(Fetch::Stop("Cancelled.".into()));
         }
         let chunk = chunk.map_err(|_| Fetch::Retry("Waiting for the connection".into()))?;
+        if chunk.len() as u64 > bytes.saturating_sub(done) {
+            drop(file);
+            tokio::fs::remove_file(part).await.map_err(|_| Fetch::Stop("Buntini couldn’t remove an oversized download.".into()))?;
+            return Err(Fetch::Stop("The download was larger than expected and was removed.".into()));
+        }
         file.write_all(&chunk).await.map_err(|_| Fetch::Stop("Buntini couldn’t save the download. Check there’s free disk space.".into()))?;
         done += chunk.len() as u64;
         progress(done);
@@ -287,14 +293,14 @@ pub(crate) async fn fetch(client: &reqwest::Client, url: &str, sha256: &str, byt
     loop {
         let have = tokio::fs::metadata(&part).await.map(|meta| meta.len()).unwrap_or(0);
         if have > bytes {
-            let _ = tokio::fs::remove_file(&part).await;
+            tokio::fs::remove_file(&part).await.map_err(|_| "Buntini couldn’t remove an oversized download.".to_string())?;
             continue;
         }
         if have == bytes {
             break;
         }
         progress(have);
-        match fetch_once(client, url, &part, cancel, progress).await {
+        match fetch_once(client, url, &part, bytes, cancel, progress).await {
             Ok(()) => pause = 1,
             Err(Fetch::Stop(message)) => return Err(message),
             Err(Fetch::Retry(message)) => {
@@ -459,15 +465,19 @@ async fn run(state: &AppState, repo: &str, cancel: &AtomicBool, tell: &(dyn Fn(S
     Ok((python_path, model_path))
 }
 
-/// Saves where the model is, waiting out any task that holds the settings.
-async fn hand_over(app: &tauri::AppHandle, python: &str, model: &str) -> Result<(), String> {
+/// Saves where the model is, waiting out any task that holds the settings. Nothing is saved
+/// once the setup was cancelled, or Delete everything ran after it started (`erasures`).
+async fn hand_over(app: &tauri::AppHandle, python: &str, model: &str, erasures: u64, cancel: &AtomicBool) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut tries = 0;
     loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Cancelled.".into());
+        }
         let mut settings = state.store.lock().unwrap().settings()?;
         settings.python_path = python.into();
         settings.model_path = model.into();
-        match crate::controller::save_settings_in(&state, settings).await {
+        match crate::controller::save_settings_since(&state, settings, erasures).await {
             Ok(_) => break,
             Err(_) if tries < 300 => {
                 tries += 1;
@@ -486,10 +496,11 @@ async fn drive(app: tauri::AppHandle, repo: String) {
     let cancel = Arc::new(AtomicBool::new(false));
     *CANCEL.lock().unwrap() = Some(cancel.clone());
     let state = app.state::<AppState>();
+    let erasures = state.erasures.load(Ordering::SeqCst);
     let _ = state.store.lock().unwrap().set_preference(IN_PROGRESS, &repo);
     let tell = |status: Status| publish(&app, status);
     let outcome = match run(&state, &repo, &cancel, &tell).await {
-        Ok((python, model)) => hand_over(&app, &python, &model).await.map(|()| (python, model)),
+        Ok((python, model)) => hand_over(&app, &python, &model, erasures, &cancel).await.map(|()| (python, model)),
         Err(error) => Err(error),
     };
     *CANCEL.lock().unwrap() = None;
@@ -568,13 +579,16 @@ pub async fn resume(app: tauri::AppHandle) {
     }
 }
 
-/// Delete everything: stops a setup and removes what it fetched.
-pub fn erase(state: &AppState) {
+/// Delete everything: stops a setup and removes what it fetched, or says it couldn't.
+pub fn erase(state: &AppState) -> Result<(), String> {
     if let Some(cancel) = CANCEL.lock().unwrap().as_ref() {
         cancel.store(true, Ordering::SeqCst);
     }
-    let _ = std::fs::remove_dir_all(base(state));
     *STATUS.lock().unwrap() = None;
+    match std::fs::remove_dir_all(base(state)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err("Buntini couldn’t remove its local model downloads.".into()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -683,6 +697,36 @@ mod tests {
         let error = fetch(&plain_client(), &url, &"0".repeat(64), body.len() as u64, &dest, &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).await.unwrap_err();
         assert!(error.contains("didn’t match"), "{error}");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing left behind");
+    }
+
+    #[tokio::test]
+    async fn a_download_cannot_write_past_its_pinned_length() {
+        let (url, requests) = server(vec![7; 8192], usize::MAX).await;
+        let folder = tempfile::tempdir().unwrap();
+        let dest = folder.path().join("model.safetensors");
+        let mut latest = 0;
+        let error = fetch(&plain_client(), &url, &"0".repeat(64), 1024, &dest, &AtomicBool::new(false), &mut |_| {}, &mut |done| latest = done).await.unwrap_err();
+        assert!(error.contains("larger than expected"), "{error}");
+        assert!(latest <= 1024);
+        assert_eq!(requests.lock().unwrap().len(), 1, "never fetched again");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing left behind");
+    }
+
+    #[test]
+    fn erase_says_when_the_downloads_could_not_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("data"), dir.path().join("cache"), dir.path().into()).unwrap();
+        assert!(erase(&state).is_ok(), "nothing to remove");
+        let locked = base(&state).join("python");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("bin"), "x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = erase(&state);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused.unwrap_err().contains("couldn’t remove"));
+        assert!(erase(&state).is_ok());
+        assert!(!base(&state).exists());
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 [package]
 name = "buntini"
-version = "0.3.0"
+version = "0.4.0"
 description = "A private, local-first desktop companion"
 authors = ["Buntini"]
 edition = "2021"
@@ -28,6 +28,8 @@ tokio = { version = "1.54.1", features = ["process", "io-util", "sync", "time", 
 # Sign in with ChatGPT: PKCE (SHA-256, base64url) and random state, nonce and verifier.
 sha2 = "0.11"
 base64 = "0.23"
+# Checks the signature on ChatGPT's identity token against OpenAI's published keys.
+ring = "0.17.14"
 getrandom = "0.4"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }

@@ -41,6 +41,20 @@ pub fn authored(goal: &str) -> bool {
     })
 }
 
+/// An answer the user wants written from material already in their message.
+pub(crate) fn has_writing_source(goal: &str) -> bool {
+    let Some((head, body)) = goal.split_once(':') else { return false; };
+    if body.trim().chars().count() < 10 { return false; }
+    let lower = head.trim().to_lowercase();
+    let instruction = crate::completion::request_clause(&lower);
+    let turns_text_into = ["turn these ", "turn this ", "convert these ", "convert this "]
+        .iter().any(|prefix| instruction.starts_with(prefix)) && instruction.contains(" into ");
+    let edit = ["rewrite", "rephrase", "translate", "proofread", "polish", "summarize", "summarise",
+        "paraphrase", "shorten"].iter().any(|verb| word(instruction, verb));
+    turns_text_into || (authored(head) && quoted(body).is_some_and(|parts| !parts.is_empty()))
+        || (edit && crate::completion::works_on_supplied_text(goal))
+}
+
 fn quoted(goal: &str) -> Option<Vec<&str>> {
     if goal.len() > 64 * 1024 {
         return None;

@@ -152,6 +152,7 @@ fn unknown(turn: &LiveTurn) -> bool {
         "no information",
         "not been shared",
         "not been provided",
+        "hasn't been given",
         "cannot determine",
         "can't determine",
     ]

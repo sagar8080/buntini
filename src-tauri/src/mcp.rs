@@ -1718,21 +1718,51 @@ pub async fn execute(servers: &[McpServer], call: &str, args: &Map<String, Value
     }
 }
 
-/// A safe-to-read call: evidence when the tool answered, else the reason.
-pub async fn read(servers: &[McpServer], call: &str, args: &Map<String, Value>, cancel: Arc<AtomicBool>) -> Result<Value, String> {
-    let receipt = execute(servers, call, args, cancel).await;
-    if receipt.outcome == ActionOutcome::Succeeded {
-        Ok(json!({"receipt": receipt}))
-    } else {
-        Err(receipt.message)
-    }
-}
+/// What to say to a request for a payment, which Buntini never makes.
+pub const PAYMENT: &str = "I can’t do that yet.";
 
 /// What to say when this brain may not see what added tools return.
 pub const WITHHELD: &str = "This brain isn’t allowed to see what tools you added return. You can allow Tools you added in Settings → Privacy.";
 
+/// "GitHub: what's assigned to me?": what follows a server's name and a colon.
+fn addressed_body<'a>(instruction: &'a str, servers: &[McpServer]) -> Option<&'a str> {
+    let (head, body) = instruction.split_once(':')?;
+    let address = name_words(head);
+    (!address.is_empty() && servers.iter().any(|server| name_words(&server.name) == address)).then_some(body)
+}
+
+/// What a request asks an added tool to do: nothing when it asks how to, says not to, or
+/// only hands over text to work on ("Reword this: use GitHub to close the issue").
+fn connector_instruction(prompt: &str, servers: &[McpServer]) -> String {
+    let instruction = crate::completion::unquoted(crate::completion::without_supplied_text(prompt));
+    let addressed = addressed_body(&instruction, servers);
+    let request = crate::completion::request_clause(addressed.unwrap_or(&instruction));
+    // Addressing a server hands it a factual question: "GitHub: what's assigned to me?"
+    let addressed_question = addressed.is_some()
+        && ["what ", "what's ", "which ", "where ", "when "].iter().any(|prefix| request.starts_with(prefix));
+    if crate::completion::non_action(request) && !addressed_question {
+        String::new()
+    } else {
+        instruction
+    }
+}
+
+/// A saved task that no longer asks an added tool for anything can't run one.
+pub(crate) fn connector_instruction_missing(prompt: &str, servers: &[McpServer]) -> bool {
+    connector_instruction(prompt, servers).trim().is_empty()
+}
+
+/// A payment asked of anything, or of a server by name ("PayPal: pay the bill").
+pub(crate) fn connector_payment_request(prompt: &str, servers: &[McpServer]) -> bool {
+    if crate::completion::requests_payment(prompt) {
+        return true;
+    }
+    let instruction = crate::completion::unquoted(crate::completion::without_supplied_text(prompt));
+    addressed_body(&instruction, servers).is_some_and(crate::completion::requests_payment)
+}
+
 /// "Use GitHub to …": the request goes to the servers it names, each call shown for
-/// approval unless marked safe to read. Returns whether it did.
+/// approval unless marked safe to read. Returns whether it did. A payment never goes.
 pub fn route(
     contract: &mut crate::task_contract::TaskContract,
     servers: &[McpServer],
@@ -1740,9 +1770,12 @@ pub fn route(
     locality: privacy::Locality,
     settings: &crate::types::Settings,
 ) -> Result<bool, String> {
-    let named = named(servers, prompt);
+    let named = named(servers, &connector_instruction(prompt, servers));
     if named.is_empty() {
         return Ok(false);
+    }
+    if connector_payment_request(prompt, servers) {
+        return Err(PAYMENT.into());
     }
     if !privacy::allows(locality, settings, Share::Connectors) {
         return Err(WITHHELD.into());

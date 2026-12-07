@@ -792,10 +792,20 @@ fn retry_later(store: &Store, id: &str, scheduled_for: &str, task_id: &str) -> R
     if !routine.enabled || routine.last_task_id.as_deref() != Some(task_id) {
         return Ok(());
     }
+    // A run that may already have changed something is never started again: its
+    // conversation says what happened.
+    if store.workflow(task_id)?.is_some_and(|flow| flow.steps.iter().any(may_have_run)) {
+        return Ok(());
+    }
     routine.next_run_at = scheduled_for.into();
     routine.last_error = None;
     store.save_routine(&routine)?;
     store.audit("routine.yielded", &format!("{id}: stopped so you could use Buntini; it runs again shortly"))
+}
+
+/// A step that changes something and got past its sheet, unless its record says it never ran.
+fn may_have_run(step: &crate::workflows::Step) -> bool {
+    step.effect && step.state != "waiting" && step.evidence.as_ref().is_none_or(|evidence| evidence["executed"] != false)
 }
 
 /// Journals the run and tells the user: a proposal asks for their OK; anything else
@@ -1038,6 +1048,42 @@ mod tests {
         // A paused routine, or one that has run since, stays as it is.
         retry_later(&store, &id, &routine.next_run_at, "run-1").unwrap();
         assert!(due(&store, now).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_run_that_may_have_changed_something_is_not_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("data"), dir.path().join("cache"), dir.path().into()).unwrap();
+        let store = state.store.lock().unwrap();
+        let args = validate(&json!({"task":"Ask GitHub for my issues","days":"every_day","time":"08:00"})).unwrap();
+        let id = execute(&store, "intent", &args).object_id.unwrap();
+        let now = Utc::now();
+        let mut routine = store.routine(&id).unwrap().unwrap();
+        routine.next_run_at = (now - chrono::Duration::minutes(5)).to_rfc3339();
+        store.save_routine(&routine).unwrap();
+        let yielded_with = |run: &str, step: Option<(&str, Option<Value>)>| {
+            let at = store.routine(&id).unwrap().unwrap().next_run_at;
+            claim(&store, &id, &at, run).unwrap();
+            let task: crate::types::TaskRecord = serde_json::from_value(json!({"id":run,"prompt":"Ask GitHub for my issues","answer":"","state":"error","createdAt":now.to_rfc3339(),"sources":[],"files":[],"backend":"mlx"})).unwrap();
+            let mut flow = crate::workflows::Workflow::new(&task, "auto", &store.settings().unwrap(), vec![], None, &[]);
+            if let Some((state, evidence)) = step {
+                flow.begin("mcp_github_issues", json!({}), json!({}), true, false).unwrap();
+                flow.steps[0].state = state.into();
+                flow.steps[0].evidence = evidence;
+            }
+            store.checkpoint(&mut flow, &task).unwrap();
+            retry_later(&store, &id, &at, run).unwrap();
+            let again = !due(&store, now).unwrap().is_empty();
+            // Back to due for the next case.
+            let mut reset = store.routine(&id).unwrap().unwrap();
+            reset.next_run_at = at;
+            store.save_routine(&reset).unwrap();
+            again
+        };
+        assert!(yielded_with("run-1", None), "nothing ran yet");
+        assert!(yielded_with("run-2", Some(("cancelled", Some(json!({"executed":false}))))), "stopped before it ran");
+        assert!(!yielded_with("run-3", Some(("unknown", Some(json!({"error":"no reply"}))))), "it may have run");
+        assert!(!yielded_with("run-4", Some(("succeeded", None))));
     }
 
     #[test]

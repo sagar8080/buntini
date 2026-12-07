@@ -273,6 +273,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: Buntini-macOS-arm64
@@ -288,4 +291,8 @@ jobs:
         run: |
           prerelease=()
           case "$RELEASE_TAG" in *-*) prerelease=(--prerelease);; esac
-          gh release create "$RELEASE_TAG" dist-release/* --draft --verify-tag --generate-notes --title "$RELEASE_TAG" "${prerelease[@]}"
+          notes=(--generate-notes)
+          if [[ -s "docs/releases/$RELEASE_TAG.md" ]]; then
+            notes=(--notes-file "docs/releases/$RELEASE_TAG.md")
+          fi
+          gh release create "$RELEASE_TAG" dist-release/* --draft --verify-tag --title "$RELEASE_TAG" "${notes[@]}" "${prerelease[@]}"

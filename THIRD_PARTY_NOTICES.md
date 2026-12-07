@@ -37,6 +37,7 @@ The audio helper (`native/audio`) uses FluidAudio 0.17.7 by Fluid Inference
 (https://github.com/FluidInference/FluidAudio), under the Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). It is built from source at the exact version
 pinned in `native/audio/Package.resolved`, without its prebuilt text-normalization engine.
+The app includes the upstream license and third-party notices in `Contents/Resources/licenses/FluidAudio.txt`.
 
 ## Speech models (downloaded only when you ask)
 
