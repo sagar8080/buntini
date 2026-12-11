@@ -5,7 +5,7 @@
   "bytes": 25035343,
   "sha256": "353d5f1b4fd2715e7053f12f068435d5bbad16b91e057006b5d01e0925709a7e"
  },
- "packageBytes": 118906637,
+ "packageBytes": 118987853,
  "minimumMacos": "14.0",
  "models": {
   "Qwen3.5-0.8B-MLX-4bit": {
