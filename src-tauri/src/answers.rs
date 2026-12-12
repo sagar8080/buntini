@@ -25,6 +25,8 @@ struct Mail {
     sender: String,
     subject: String,
     body: String,
+    /// The body with its lines, for quoting.
+    lines: Vec<String>,
     received: NaiveDateTime,
     unread: bool,
 }
@@ -38,6 +40,8 @@ struct Event {
     location: String,
     calendar: String,
     attendees: Vec<String>,
+    /// When the calendar entry was last changed, if the read says.
+    modified: Option<NaiveDateTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,7 +110,8 @@ fn records(reads: &[&Step]) -> Records {
                     let Some(received) = stamp(&text(record, "receivedLocal")) else { continue };
                     let sender = text(record, "sender");
                     let sender = sender.split('<').next().unwrap_or(&sender).trim().trim_matches('"').to_string();
-                    found.mail.push(Mail { sender, subject: text(record, "subject"), body: text(record, "excerpt"), received, unread: record["read"] == false });
+                    let lines = record["excerpt"].as_str().unwrap_or_default().lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()).collect();
+                    found.mail.push(Mail { sender, subject: text(record, "subject"), body: text(record, "excerpt"), lines, received, unread: record["read"] == false });
                 }
                 "read_calendar" => {
                     let all_day = record["all_day"] == true || record["allDay"] == true;
@@ -114,7 +119,8 @@ fn records(reads: &[&Step]) -> Records {
                     let Some(start) = start else { continue };
                     let end = stamp(&text(record, "endLocal")).unwrap_or(start);
                     let attendees = record["attendees"].as_array().map(|people| people.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-                    found.events.push(Event { title: text(record, "title"), start, end, all_day, location: text(record, "location"), calendar: text(record, "calendar"), attendees });
+                    let modified = record["modifiedAt"].as_str().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&chrono::Local).naive_local());
+                    found.events.push(Event { title: text(record, "title"), start, end, all_day, location: text(record, "location"), calendar: text(record, "calendar"), attendees, modified });
                 }
                 _ => {
                     let due = text(record, "dueLocal");
@@ -186,6 +192,40 @@ fn matching<'a, T>(items: &'a [T], words: &[String], text: impl Fn(&T) -> String
     let best = scored.iter().map(|(hits, _)| *hits).max().unwrap_or(0);
     scored.retain(|(hits, _)| *hits == best);
     scored.into_iter().map(|(_, at)| &items[at]).collect()
+}
+
+/// The newest email read that mentions an event, sent before it starts and after its calendar
+/// entry last changed. Orla's "could only do 20:00" came after the calendar's 19:30, and
+/// answering from the calendar alone stated the old time as fact.
+fn newest_mail_about<'a>(event: &Event, mail: &'a [Mail]) -> Option<&'a Mail> {
+    let words = crate::personal_answer::question_words_of(&event.title);
+    if words.is_empty() {
+        return None;
+    }
+    // Newest first.
+    mail.iter().find(|mail| {
+        mail.received < event.start
+            && event.modified.is_none_or(|changed| mail.received > changed)
+            && words.iter().all(|word| holds(&format!("{} {} {}", mail.sender, mail.subject, mail.body), word))
+    })
+}
+
+/// An email's own words, without its greeting or sign-off, as far as `LONGEST_QUOTE`.
+fn quoted(mail: &Mail) -> String {
+    const LONGEST_QUOTE: usize = 240;
+    let mut lines: Vec<&str> = mail.lines.iter().map(String::as_str).collect();
+    if lines.first().is_some_and(|line| line.split_whitespace().count() <= 3 && line.ends_with([',', '!'])) {
+        lines.remove(0);
+    }
+    if lines.len() > 1 && lines.last().is_some_and(|line| line.split_whitespace().count() <= 2) {
+        lines.pop();
+    }
+    let text = if lines.is_empty() { mail.subject.clone() } else { lines.join(" ") };
+    if text.chars().count() <= LONGEST_QUOTE {
+        return text;
+    }
+    let cut: String = text.chars().take(LONGEST_QUOTE).collect();
+    format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(kept, _)| kept))
 }
 
 fn reminder_line(reminder: &Reminder, today: NaiveDate) -> String {
@@ -470,7 +510,19 @@ pub fn candidates(goal: &str, reads: &[&Step], now: NaiveDateTime) -> Vec<Candid
             let when = if event.all_day { "all day".to_string() } else { format!("{}–{} ({})", event.start.format("%H:%M"), event.end.format("%H:%M"), length((event.end - event.start).num_minutes())) };
             let with = if event.attendees.is_empty() { String::new() } else { format!(", with {}", event.attendees.join(", ")) };
             let title = event.title.to_lowercase();
-            let about = format!("{} is {}, {when}, {place}{with}.", event.title, day_words(event.start.date(), today));
+            let about = match newest_mail_about(event, &found.mail) {
+                // Said as what the calendar has, beside what the email says, never as fact.
+                Some(mail) => format!(
+                    "Your calendar has {}: {}, {when}, {place}{with}. The newest email that mentions it, from {} on {} at {}, says: “{}”",
+                    event.title,
+                    day_words(event.start.date(), today),
+                    mail.sender,
+                    short_day(mail.received.date()),
+                    mail.received.format("%H:%M"),
+                    quoted(mail)
+                ),
+                None => format!("{} is {}, {when}, {place}{with}.", event.title, day_words(event.start.date(), today)),
+            };
             for asks in [format!("when is {title}"), format!("how many days until {title}"), format!("how long is {title}"), format!("where is {title}")] {
                 add(asks, about.clone());
             }
@@ -786,7 +838,7 @@ mod tests {
 
     #[test]
     fn an_event_after_the_window_doesnt_hide_its_last_gap() {
-        let event = |title: &str, start: &str, end: &str| Event { title: title.into(), start: stamp(start).unwrap(), end: stamp(end).unwrap(), all_day: false, location: String::new(), calendar: "Work".into(), attendees: vec![] };
+        let event = |title: &str, start: &str, end: &str| Event { title: title.into(), start: stamp(start).unwrap(), end: stamp(end).unwrap(), all_day: false, location: String::new(), calendar: "Work".into(), attendees: vec![], modified: None };
         let day = [event("Review", "2026-11-19 09:30", "2026-11-19 10:30"), event("Lunch", "2026-11-19 12:30", "2026-11-19 13:15"), event("1:1", "2026-11-19 15:00", "2026-11-19 15:45"), event("Class", "2026-11-19 18:30", "2026-11-19 20:00")];
         let on: Vec<&Event> = day.iter().collect();
         assert_eq!(free_between(&on, 9 * 60, 18 * 60), vec![(540, 570), (630, 750), (795, 900), (945, 1080)]);
@@ -822,6 +874,36 @@ mod tests {
         assert_eq!(says(&found, &crate::task_contract::spelled(goal)), "Split evenly between 2: $1,240 (“Invoice 4821 for October”, Acme Billing) is $620 each.");
         let found = candidates("is my bike ready to pick up yet", &[&inbox], now());
         assert_eq!(says(&found, "what date is “in 7 days” in Spoke & Sprocket's email about your bike"), "Spoke & Sprocket's email “Your bike” was sent Mon 16 Nov, so “in 7 days” means Monday 23 November, in 5 days.");
+    }
+
+    #[test]
+    fn an_email_that_changes_an_event_is_quoted_beside_the_calendar() {
+        let days = step(
+            "read_calendar",
+            json!({"scope":{"day":"2026-11-18","until":"2026-12-02"},"records":[
+                {"title":"Tamsin's leaving drinks","startLocal":"2026-11-27 18:00","endLocal":"2026-11-27 21:00","location":"The Copper Kettle","calendar":"Work","attendees":["Tamsin Holt"]},
+                {"title":"Quiz night","startLocal":"2026-11-25 19:00","endLocal":"2026-11-25 21:00","location":"The Anchor","calendar":"Home","modifiedAt":"2026-11-17T10:00:00Z"}
+            ]}),
+        );
+        let inbox = step(
+            "read_mail",
+            json!({"records":[
+                {"sender":"Tamsin Holt <tamsin@harrow.example>","subject":"Re: Leaving drinks","excerpt":"Hi all,\nThe Copper Kettle can't fit us, so the leaving drinks are now at The Lantern from 18:30.\nSee you there\nTamsin","receivedLocal":"2026-11-16 09:10","read":false},
+                {"sender":"Tamsin Holt <tamsin@harrow.example>","subject":"Leaving drinks","excerpt":"Drinks at The Copper Kettle from 18:00 on the 27th.","receivedLocal":"2026-11-10 12:00","read":true},
+                {"sender":"Quiz team <quiz@anchor.example>","subject":"Quiz night","excerpt":"Same time as ever.","receivedLocal":"2026-11-12 08:00","read":true}
+            ]}),
+        );
+        let found = candidates("is the time for tamsins leaving drinks still right", &[&days, &inbox], now());
+        assert_eq!(
+            says(&found, "when is tamsin's leaving drinks"),
+            "Your calendar has Tamsin's leaving drinks: Friday 27 November, in 9 days, 18:00–21:00 (3 hours), at The Copper Kettle, with Tamsin Holt. The newest email that mentions it, from Tamsin Holt on Mon 16 Nov at 09:10, says: “The Copper Kettle can't fit us, so the leaving drinks are now at The Lantern from 18:30. See you there”"
+        );
+        // An email from before the entry last changed is what the calendar already has.
+        let found = candidates("when is quiz night", &[&days, &inbox], now());
+        assert!(says(&found, "when is quiz night").starts_with("Quiz night is Wednesday 25 November"));
+        // Without Mail read, the calendar is all there is.
+        let found = candidates("when is tamsins leaving drinks", &[&days], now());
+        assert!(says(&found, "when is tamsin's leaving drinks").starts_with("Tamsin's leaving drinks is Friday 27 November"));
     }
 
     #[test]
