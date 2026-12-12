@@ -1652,7 +1652,10 @@ fn event_line(record: &Value, with_day: bool, with_length: bool) -> String {
     let day = if with_day { format!("{} ", moment(field("startLocal").get(..10).unwrap_or_default())) } else { String::new() };
     let place = field("location");
     let place = if place.trim().is_empty() { String::new() } else { format!(" · {}", plain(place)) };
-    format!("- **{day}{time}**: {}{place}", plain(field("title")))
+    // Who else is going, on the events picked for the question; a whole day's list stays short.
+    let people: Vec<&str> = record["attendees"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| !name.trim().is_empty()).collect();
+    let with = if with_length && !people.is_empty() { format!(" · with {}", plain(&people.join(", "))) } else { String::new() };
+    format!("- **{day}{time}**: {}{place}{with}", plain(field("title")))
 }
 
 fn reminder_line(record: &Value) -> String {

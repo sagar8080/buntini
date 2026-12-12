@@ -1655,7 +1655,10 @@ pub fn calendar_evidence(day: &str, events: &Agenda<Event>) -> Value {
         "end":source_timestamp(event.end_at.as_deref(), &event.end), "all_day":event.all_day,
         // The wall-clock times as read, which is how a change names its occurrence.
         "startLocal":nonempty(&event.start), "endLocal":nonempty(&event.end),
-        "recurring":event.recurring, "title":event.title, "location":event.location
+        "recurring":event.recurring, "title":event.title, "location":event.location,
+        // Names only, as the helper reads them. Without them a brain asked who's going said
+        // "the calendar entry doesn't list attendees".
+        "attendees":event.attendees
     })).collect();
     let mut result = evidence(
         "calendar",
