@@ -107,7 +107,7 @@ fn records(reads: &[&Step]) -> Records {
             seen.push(key);
             match step.tool.as_str() {
                 "read_mail" => {
-                    let Some(received) = stamp(&text(record, "receivedLocal")) else { continue };
+                    let Some(received) = received(record) else { continue };
                     let sender = text(record, "sender");
                     let sender = sender.split('<').next().unwrap_or(&sender).trim().trim_matches('"').to_string();
                     let lines = record["excerpt"].as_str().unwrap_or_default().lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()).collect();
@@ -115,11 +115,9 @@ fn records(reads: &[&Step]) -> Records {
                 }
                 "read_calendar" => {
                     let all_day = record["all_day"] == true || record["allDay"] == true;
-                    let start = stamp(&text(record, "startLocal")).or_else(|| date(&text(record, "startLocal")).and_then(|day| day.and_hms_opt(0, 0, 0)));
-                    let Some(start) = start else { continue };
+                    let Some((start, modified)) = event_times(record) else { continue };
                     let end = stamp(&text(record, "endLocal")).unwrap_or(start);
                     let attendees = record["attendees"].as_array().map(|people| people.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-                    let modified = record["modifiedAt"].as_str().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&chrono::Local).naive_local());
                     found.events.push(Event { title: text(record, "title"), start, end, all_day, location: text(record, "location"), calendar: text(record, "calendar"), attendees, modified });
                 }
                 _ => {
@@ -198,16 +196,28 @@ fn matching<'a, T>(items: &'a [T], words: &[String], text: impl Fn(&T) -> String
 /// entry last changed. Orla's "could only do 20:00" came after the calendar's 19:30, and
 /// answering from the calendar alone stated the old time as fact.
 fn newest_mail_about<'a>(event: &Event, mail: &'a [Mail]) -> Option<&'a Mail> {
-    let words = crate::personal_answer::question_words_of(&event.title);
-    if words.is_empty() {
-        return None;
-    }
     // Newest first.
-    mail.iter().find(|mail| {
-        mail.received < event.start
-            && event.modified.is_none_or(|changed| mail.received > changed)
-            && words.iter().all(|word| holds(&format!("{} {} {}", mail.sender, mail.subject, mail.body), word))
-    })
+    mail.iter().find(|mail| changes_event(&event.title, event.start, event.modified, &format!("{} {} {}", mail.sender, mail.subject, mail.body), mail.received))
+}
+
+/// Whether an email may change an event: it names it (every word of its title), and came before
+/// it starts and after its calendar entry last changed.
+pub(crate) fn changes_event(title: &str, start: NaiveDateTime, modified: Option<NaiveDateTime>, mail: &str, received: NaiveDateTime) -> bool {
+    let words = crate::personal_answer::question_words_of(title);
+    !words.is_empty() && received < start && modified.is_none_or(|changed| received > changed) && words.iter().all(|word| holds(mail, word))
+}
+
+/// When a calendar record starts and when its entry last changed, as a read gives them.
+pub(crate) fn event_times(record: &Value) -> Option<(NaiveDateTime, Option<NaiveDateTime>)> {
+    let start = text(record, "startLocal");
+    let start = stamp(&start).or_else(|| date(&start).and_then(|day| day.and_hms_opt(0, 0, 0)))?;
+    let modified = record["modifiedAt"].as_str().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&chrono::Local).naive_local());
+    Some((start, modified))
+}
+
+/// When an email came, as a read gives it.
+pub(crate) fn received(record: &Value) -> Option<NaiveDateTime> {
+    stamp(&text(record, "receivedLocal"))
 }
 
 /// An email's own words, without its greeting or sign-off, as far as `LONGEST_QUOTE`.

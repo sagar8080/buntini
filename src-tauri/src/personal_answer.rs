@@ -286,6 +286,31 @@ impl IndexHits {
         found
     }
 
+    /// The titles of emails that name an event the question is about: the question's words that a
+    /// calendar record holds are all in the email's own title too ("Book club moved").
+    pub fn mail_naming_events(&self) -> Vec<String> {
+        let asked = |held: &[usize]| -> Vec<usize> { held.iter().copied().filter(|at| self.words.get(*at).is_some_and(|word| !WHEN.contains(&word.0.as_str()))).collect() };
+        let events: Vec<Vec<usize>> = self.matches.iter().filter(|(app, _)| app == "calendar").map(|(_, held)| asked(held)).filter(|held| !held.is_empty()).collect();
+        let mut found: Vec<String> = Vec::new();
+        for ((app, held), title) in self.matches.iter().zip(&self.titles) {
+            if app != "mail" {
+                continue;
+            }
+            let titled: Vec<String> = title.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect();
+            let in_title = |at: &usize| self.words.get(*at).is_some_and(|(word, _)| titled.iter().any(|seen| seen == word || seen.strip_suffix('s') == Some(word) || word.strip_suffix('s') == Some(seen.as_str())));
+            if events.iter().any(|event| event.iter().all(|at| held.contains(at) && in_title(at))) && !found.contains(title) {
+                found.push(title.clone());
+            }
+        }
+        found
+    }
+
+    /// The apps of the records holding at least `least` of the names the question gives at once
+    /// ("Dunmore" and "Ferrow" in one email).
+    pub fn names_together(&self, least: usize) -> Vec<String> {
+        self.apps(|held| held.iter().filter(|at| self.words.get(**at).is_some_and(|word| word.1)).count() >= least)
+    }
+
     /// The apps of the records holding at least `least` of the question's words at once.
     pub fn held_together(&self, least: usize) -> Vec<String> {
         self.apps(|held| held.iter().filter(|at| self.words.get(**at).is_some_and(|word| !WHEN.contains(&word.0.as_str()))).count() >= least)
@@ -1801,12 +1826,24 @@ pub fn picked(reads: &[&Step], picks: &[String]) -> String {
     }
     let days = reads.iter().filter(|step| step.tool == "read_calendar").count();
     let mut parts: Vec<String> = Vec::new();
-    for (_, record, step) in &chosen {
+    // An email that may change a picked event comes right under it: "book club starts at 19:15
+    // this month" was sent after the calendar's 18:30, which alone would state the old time.
+    let changing: Vec<(&str, &str, &Value)> = chosen.iter().filter(|(_, _, step)| step.tool == "read_calendar").filter_map(|(number, record, _)| mail_changing(record, &records).map(|(mail, found)| (number.as_str(), mail, found))).collect();
+    let mut shown: Vec<&str> = Vec::new();
+    for (number, record, step) in &chosen {
         match step.tool.as_str() {
-            "read_mail" => parts.push(mail_with_opening(record)),
+            "read_mail" => {
+                if !changing.iter().any(|(_, mail, _)| mail == number) {
+                    parts.push(mail_with_opening(record));
+                }
+            }
             "read_calendar" => {
                 let with_day = days > 1 || step.evidence.as_ref().is_some_and(|evidence| evidence["scope"]["day"].is_string());
                 parts.push(event_line(record, with_day, true));
+                if let Some((_, mail, found)) = changing.iter().find(|(event, mail, _)| event == number && !shown.contains(mail)) {
+                    shown.push(mail);
+                    parts.push(mail_with_opening(found));
+                }
             }
             _ => parts.push(reminder_line(record)),
         }
@@ -1823,6 +1860,22 @@ pub fn picked(reads: &[&Step], picks: &[String]) -> String {
         answer += &format!("\n\n{partly}");
     }
     answer
+}
+
+/// The newest email read that may change an event record (`answers::changes_event`).
+fn mail_changing<'a>(event: &Value, records: &'a [(String, &'a Value, &'a Step)]) -> Option<(&'a str, &'a Value)> {
+    let (start, modified) = crate::answers::event_times(event)?;
+    let title = event["title"].as_str().unwrap_or_default();
+    records
+        .iter()
+        .filter(|(_, _, step)| step.tool == "read_mail")
+        .filter_map(|(number, mail, _)| Some((number.as_str(), *mail, crate::answers::received(mail)?)))
+        .filter(|(_, mail, received)| {
+            let field = |name: &str| mail[name].as_str().unwrap_or_default();
+            crate::answers::changes_event(title, start, modified, &format!("{} {} {}", field("sender"), field("subject"), field("excerpt")), *received)
+        })
+        .max_by_key(|(.., received)| *received)
+        .map(|(number, mail, _)| (number, mail))
 }
 
 /// Whether a search of what Buntini remembers came back empty.
@@ -2419,6 +2472,55 @@ mod tests {
         // Keziah's mockups are in the reminder asked about, so an email about them isn't needed.
         let mockups = hits("when exactly is the reminder to review keziah's mockups due", &[("reminders", "Review Keziah's mockups", &[1, 2, 3]), ("mail", "Keziah Mbeki Dispatch board mockups v3", &[2, 3])]);
         assert!(mockups.other_apps(&["read_reminders".into()]).is_empty());
+    }
+
+    #[test]
+    fn an_event_question_reads_mail_an_email_names_it_in_and_a_lookup_one_email_names_twice_is_theirs() {
+        let hits = |goal: &str, found: &[(&str, &str, &[&str])]| {
+            let words = index_words(goal);
+            let at = |word: &&str| words.iter().position(|(seen, _)| seen == word).unwrap();
+            IndexHits { built: true, matches: found.iter().map(|(app, _, held)| (app.to_string(), held.iter().map(at).collect())).collect(), titles: found.iter().map(|(_, title, _)| title.to_string()).collect(), words }
+        };
+        // The calendar's "book club" is in one email's own title; "booking" only shares a stem.
+        let book = hits("when is book club", &[("calendar", "Fennick book club", &["book", "club"]), ("mail", "Fennick Library Book club moved", &["book", "club"]), ("mail", "Skylark Air Your booking SK4471", &["book"])]);
+        assert_eq!(book.mail_naming_events(), ["Fennick Library Book club moved"]);
+        // An email holding the event's words in its text alone isn't about it.
+        let walk = hits("who's going to the budget walkthrough", &[("calendar", "Budget walkthrough", &["budget", "walkthrough"]), ("mail", "Lars Feeney Numbers", &["budget", "walkthrough"])]);
+        assert!(walk.mail_naming_events().is_empty());
+        // Nothing on the calendar holds the question's words: no event to read Mail for.
+        let lunch = hits("what did ana say about lunch", &[("mail", "Ana Ruiz Lunch", &["ana", "lunch"])]);
+        assert!(lunch.mail_naming_events().is_empty());
+        // Two names the question gives, in one email: a choice between the person's own quotes.
+        let quotes = hits("is it worth taking Dunmore's discount or should I go with Ferrow", &[("mail", "Gideon Marchetti Re: Engine overhaul quote", &["dunmore", "ferrow"]), ("calendar", "Engine overhaul review with Dunmore", &["dunmore"])]);
+        assert_eq!(quotes.names_together(2), ["read_mail"]);
+        // One name and a word isn't: flights to Lisbon are for the web.
+        let fares = hits("how much are flights to Lisbon for my trip", &[("mail", "Skylark Air Your booking SK4471 to Lisbon", &["flights", "lisbon"]), ("calendar", "Lisbon trip", &["lisbon", "trip"])]);
+        assert!(fares.names_together(2).is_empty());
+    }
+
+    #[test]
+    fn an_email_that_may_change_an_event_comes_right_under_it() {
+        let moved = json!({"id":"a","sender":"Fennick Library <events@fennick.example>","subject":"Book club moved","excerpt":"Book club starts at 19:15 this month, not 18:30.","receivedLocal":"2026-12-11 20:05","read":false});
+        let pick = json!({"id":"b","sender":"Fennick Library <events@fennick.example>","subject":"Book club: December pick","excerpt":"December's book is The Salt Road.","receivedLocal":"2026-12-02 09:20","read":true});
+        let flight = json!({"id":"c","sender":"Skylark Air <bookings@skylark.example>","subject":"Your booking","excerpt":"Bag drop closes 06:25.","receivedLocal":"2026-12-04 08:05","read":true});
+        let mail = step("read_mail", json!({"records":[moved, pick, flight],"scope":{}}));
+        let club = |changed: &str| step("read_calendar", json!({"records":[{"title":"Fennick book club","startLocal":"2026-12-17 18:30","endLocal":"2026-12-17 20:00","location":"Fennick Library","modifiedAt":changed}],"scope":{"day":"2026-12-13","until":"2027-01-12"}}));
+        let day = club("2026-12-01T10:00:00Z");
+        // Picked alone, or after the emails it was read with, the event comes first and the
+        // newest email naming it right under it, once.
+        for picks in [vec!["4".to_string()], vec!["1".to_string(), "2".to_string(), "4".to_string()]] {
+            let shown = picked(&[&mail, &day], &picks);
+            let (event, said) = (shown.find("Fennick book club").unwrap(), shown.find("19:15").unwrap());
+            assert!(event < said, "{shown}");
+            assert_eq!(shown.matches("Book club moved").count(), 1, "{shown}");
+            assert!(!shown.contains("Bag drop"), "{shown}");
+        }
+        assert!(!picked(&[&mail, &day], &["4".to_string()]).contains("December pick"));
+        // Changed on the calendar since that email: the entry already has what it said.
+        let since = club("2026-12-12T10:00:00Z");
+        assert!(!picked(&[&mail, &since], &["4".to_string()]).contains("19:15"));
+        // Without Mail read, the event alone.
+        assert!(!picked(&[&day], &["1".to_string()]).contains("19:15"));
     }
 
     fn hits(goal: &str, matches: &[(&str, &[usize])]) -> IndexHits {

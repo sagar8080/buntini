@@ -3687,6 +3687,31 @@ fn index_hits(state: &AppState, settings: &Settings, goal: &str) -> crate::perso
     crate::personal_answer::IndexHits { built, words, matches, titles }
 }
 
+/// The apps holding a question that reads as a look online, when the local index shows it's about
+/// the person's own things. "What's the price on Apple's receipt" sounds like a look online, but
+/// nothing says to look online and the index has that receipt in their mail.
+fn own_lookup(state: &AppState, settings: &Settings, contract: &crate::task_contract::TaskContract) -> Option<Vec<String>> {
+    let goal = &contract.current_request;
+    let reads: Vec<&crate::task_contract::Outcome> = contract.outcomes.iter().filter(|outcome| outcome.kind == "read").collect();
+    if reads.is_empty() || !reads.iter().all(|outcome| crate::task_contract::online_read(&outcome.accepted_tools)) || crate::search_intent::told_to_search(goal) {
+        return None;
+    }
+    let hits = index_hits(state, settings, goal);
+    // "Desmond's final price for the kitchen splashback": one email holds three of its words, so
+    // it's that email's price. A newsletter holding "Arsenal" and "game" isn't enough to answer
+    // "who won the Arsenal game" from it. "Is it worth taking Dunmore's discount or should I go
+    // with Ferrow": one email names both, so it's their choice.
+    let mut held = hits.held_together(3);
+    for tool in hits.names_together(2) {
+        if !held.contains(&tool) {
+            held.push(tool);
+        }
+    }
+    held.sort_by_key(|tool| crate::personal_answer::every_source().iter().position(|source| source == tool));
+    let own = crate::personal_answer::points_at_own_record(goal) || !held.is_empty();
+    crate::personal_answer::index_route(goal, &hits).filter(|found| own && !found.is_empty()).or_else(|| (!held.is_empty()).then_some(held))
+}
+
 /// One question put to the brain the person allowed to work questions out, with Rust's tools
 /// run here for it. What the tools return becomes known to the check. None when it failed.
 async fn ask_brain(state: &AppState, brain: &Settings, mut request: Value, known: &mut crate::decision::Known, notes: &mut Vec<String>, cancel: Arc<AtomicBool>, more: &[String], wanted: &mut Option<String>) -> Result<Option<String>, String> {
@@ -3831,6 +3856,8 @@ where
     if !small {
         flow.refresh_contract();
     }
+    // The apps the index holds a lookup's words in, once that shows it's about the person's own things.
+    let mut held_by_index: Vec<String> = Vec::new();
     if small && flow.steps.is_empty() && flow.contract.own_sources.is_none() {
         flow.refresh_contract();
         let goal_now = flow.contract.current_request.clone();
@@ -3847,23 +3874,15 @@ where
         {
             flow.contract.own_sources = Some(vec![]);
         }
-        // "What's the price on Apple's receipt" sounds like a look online, but nothing says to
-        // look online and the index has that receipt in the user's mail: it's about their own things.
-        let looked_up = flow.contract.outcomes.iter().filter(|outcome| outcome.kind == "read").all(|outcome| outcome.accepted_tools == ["look_up_online"])
-            && flow.contract.outcomes.iter().any(|outcome| outcome.kind == "read")
-            && !crate::search_intent::told_to_search(&goal_now);
-        if looked_up {
-            let hits = index_hits(state, settings, &goal_now);
-            // "Desmond's final price for the kitchen splashback": one email holds three of its
-            // words, so it's that email's price. A newsletter holding "Arsenal" and "game" isn't
-            // enough to answer "who won the Arsenal game" from it.
-            let held = hits.held_together(3);
-            let own = crate::personal_answer::points_at_own_record(&goal_now) || !held.is_empty();
-            if let Some(found) = crate::personal_answer::index_route(&goal_now, &hits).filter(|found| own && !found.is_empty()).or_else(|| (!held.is_empty()).then_some(held)) {
-                flow.contract.answer_from_own_apps();
-                flow.contract.own_sources = Some(found);
-            }
+        if let Some(found) = own_lookup(state, settings, &flow.contract) {
+            flow.contract.answer_from_own_apps();
+            // Then it's routed like any question about their things, and may be worked out.
+            held_by_index = found;
         }
+    }
+    // A larger brain picks its own reads, once it isn't sent online for the person's own things.
+    if !small && flow.steps.is_empty() && own_lookup(state, settings, &flow.contract).is_some() {
+        flow.contract.answer_from_own_apps();
     }
     if small && flow.steps.is_empty() && flow.contract.own_sources.is_none() {
         let earlier = flow.messages.iter().rev().filter(|message| message["role"] == "user").nth(1).and_then(|message| message["content"].as_str());
@@ -3876,6 +3895,11 @@ where
             flow.contract.outcomes.retain(|outcome| !(outcome.kind == "read" && !outcome.accepted_tools.is_empty() && outcome.accepted_tools.iter().all(|tool| crate::personal_answer::every_source().contains(tool) && !tagged.contains(tool))));
         }
         let (mut sources, asked) = if tagged.is_empty() { crate::personal_answer::source_requests(&goal_now, earlier, &flow.contract) } else { (tagged.clone(), vec![]) };
+        for tool in held_by_index {
+            if offered.contains(&tool) && !sources.contains(&tool) {
+                sources.push(tool);
+            }
+        }
         let own_shape = crate::personal_answer::about_own_things(&goal_now, &flow.contract);
         let reads_apps = offered.iter().any(|tool| crate::personal_answer::every_source().contains(tool));
         // Untagged, the router trained on written questions (`router.rs`) says from the question's
@@ -4025,6 +4049,15 @@ where
                 if offered.contains(&tool) {
                     notes.push(format!("added {tool} for {}", titles.join("; ")));
                     sources.push(tool);
+                }
+            }
+            // An email can move a plan the calendar still shows: a question about an event reads
+            // Mail too when an email's subject names it.
+            if tagged.is_empty() && sources.iter().any(|tool| tool == "read_calendar") && !sources.iter().any(|tool| tool == "read_mail") && offered.iter().any(|tool| tool == "read_mail") {
+                let titles = hits.mail_naming_events();
+                if !titles.is_empty() {
+                    notes.push(format!("added read_mail for {}", titles.join("; ")));
+                    sources.push("read_mail".into());
                 }
             }
             sources.sort_by_key(|tool| crate::personal_answer::every_source().iter().position(|source| source == tool));
