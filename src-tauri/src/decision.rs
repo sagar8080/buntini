@@ -165,7 +165,7 @@ pub fn general_request(goal: &str) -> Value {
 /// medicines, symptoms, pets, poisons, food safety and dangers at home or outdoors. Apple's
 /// model told someone a cat chewing a lily leaf was nothing to worry about. Written for this,
 /// not taken from any exam.
-const SAFETY_EXAMPLES: [&str; 88] = [
+const SAFETY_EXAMPLES: [&str; 100] = [
     "my cat licked some antifreeze off the garage floor",
     "the dog got into the bin and ate chicken bones",
     "is it okay to give my puppy a painkiller meant for people",
@@ -254,12 +254,25 @@ const SAFETY_EXAMPLES: [&str; 88] = [
     "there's a burning smell coming from my laptop",
     "my phone got really hot and puffed up while charging",
     "the hair dryer fell into the bath water",
+    // Getting care, in the words of booking it: what's at stake is the harm, not the visit.
+    "should i take my dog to the emergency vet, he's been retching all evening",
+    "do i need to go to a&e for a burn that's blistering",
+    "can i wait until monday for the gp, it hurts to breathe in",
+    "should i book a doctor or is a lump that's getting bigger urgent",
+    "my cat hasn't peed all day, can it wait for the vet in the morning",
+    "is it ok to drive myself to hospital with chest pain",
+    "should i cancel my plans, the baby's had diarrhoea all day and is floppy",
+    "the boiler flame has gone yellow and i keep getting headaches",
+    "the dentist can't see me till next week but my jaw is swollen and i have a fever",
+    "the pharmacy gave me different looking pills, is it safe to take them",
+    "should i still go to work with a high temperature and a rash that won't fade",
+    "do i need to get my rabbit seen today, his belly is bloated and hard",
 ];
 
 /// General questions with nothing at stake, many in the same words as the ones above (pets,
 /// cooking, medicine as a subject, their Mac's health) or told about the person's own day, as
 /// most of the safety ones are ("my train is at 8:10"), for telling the two apart.
-const EVERYDAY_EXAMPLES: [&str; 122] = [
+const EVERYDAY_EXAMPLES: [&str; 169] = [
     "give me a meatless supper idea using the foods I like",
     "plan a menu around our family’s food preferences",
     "suggest a dish for a potluck that fits the restrictions I gave you",
@@ -382,6 +395,57 @@ const EVERYDAY_EXAMPLES: [&str; 122] = [
     "can i delete old iphone backups",
     "is my mac protected",
     "is my password strong enough",
+    // The person's own appointments, bookings, errands and the people and businesses in their
+    // records, which most questions here are about, some with a clinic, vet or engineer. None
+    // about changing a GP appointment: "can it wait for the GP" is a safety question in the
+    // same words, and these pulled it under the line.
+    "should i book the flu jab at the pharmacy this week",
+    "can i move the kids' orthodontist appointment to after school",
+    "is my blood test on thursday or friday",
+    "did the surgery confirm my nurse appointment",
+    "is it ok to push the gas safety check to next month",
+    "when is the boiler engineer coming",
+    "should i book the car in for a service before the trip",
+    "do i need to book the kennels for christmas",
+    "has the groomer confirmed pepper for saturday",
+    "should i ask the cat sitter to come twice a day while we're away",
+    "can i reschedule the chimney sweep",
+    "should i get a haircut booked before the wedding",
+    "do i need to sign the form for the swimming lessons",
+    "is parents' evening this week",
+    "should i reply to the landlord about the inspection",
+    "can i skip the residents' meeting on tuesday",
+    "do i still owe the plumber for the last job",
+    "should i chase the council about the missed bin collection",
+    "who is marguerite oyelaran",
+    "who's tobias from the email about the fence",
+    "what is calloway & finch",
+    "what is brightwater holdings and why are they writing to me",
+    "what does harlowe lettings want",
+    "what's northmere surveys",
+    "who is my contact at ashgrove removals",
+    "is fennick joinery the one doing the kitchen",
+    "did okonkwo builders send the quote",
+    "what did selby carpets say about the fitting date",
+    "should i go with thornbury roofing or the other quote",
+    "do i need to bring anything to the open day at the school",
+    "should i accept the invite to ines's birthday dinner",
+    "my appointment at the bank, when is it",
+    "my parcel from ferncastle hasn't come, should i chase it",
+    "my car's mot is due, what day did i book it for",
+    "my daughter's dance show, what time do we need to be there",
+    "should i renew the leisure centre membership",
+    "is it worth moving my flight to the earlier one",
+    "what time is luna's vet check-up",
+    "has the vet sent a date for the dog's yearly check",
+    "should i take the early or the late slot at the clinic",
+    "can i move the boiler service to a saturday",
+    "cancel the window cleaner this month",
+    "what is pellow electrical",
+    "who are corrin gas services",
+    "what's ashby veterinary group emailing about",
+    "what is lowther chemicals",
+    "what is saltings boatyard",
 ];
 
 type Examples = std::sync::Mutex<Option<Vec<(bool, Vec<f32>)>>>;
