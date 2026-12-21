@@ -793,7 +793,7 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .service-heading .label-status { margin-left: auto; }
 .service-actions { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
 /* Out and about: travelling, landing, napping, quiet mode and nudges (usePetWorld.ts). */
-.pet--facing-right svg { transform: scaleX(-1); }
+.pet--facing-right:not(.pet--cat) svg { transform: scaleX(-1); }
 .pet.pet--walking .pet-body { animation: pet-trot .44s ease-in-out infinite; }
 .pet.pet--walking .pet-shadow { animation: pet-trot-shadow .44s ease-in-out infinite; }
 .pet.pet--walking .cat-paw-left { animation: cat-step .44s ease-in-out infinite; }
@@ -872,9 +872,12 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 @keyframes pet-leap { 0% { transform: translateY(3px) scale(1.06, .9); } 30% { transform: scale(.93, 1.1); } 70% { transform: scale(.97, 1.04); } 100% { transform: none; } }
 @keyframes pet-land { 0% { transform: translateY(3px) scale(1.1, .86); } 55% { transform: translateY(-2px) scale(.97, 1.04); } 100% { transform: none; } }
 @keyframes nudge-in { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
-/* Walking pose (Cat.tsx): one cat whose seated body crossfades into a walking body under
-   the same head. Legs move in a diagonal gait timed by --stride; turning flips smoothly. */
-.pet svg { transition: transform .22s ease; }
+/* Mirror only the walking body and shadow. Flipping the entire SVG squeezed the
+   head flat on turns, swapped odd eyes and reversed gaze and petting coordinates. */
+.pet:not(.pet--cat) svg { transition: transform .22s ease; }
+.cat { --turn: -1; }
+.pet--facing-right .cat { --turn: 1; }
+.pet--facing-right .cat-travel { transform-origin: 90px 0; transform: scaleX(-1); }
 .cat-sit, .cat-walkbody, .cat-front, .cat-ruff, .cat-sit-shadow, .cat-walk-shadow { transition: opacity .18s ease, transform .24s ease; }
 .cat-sit { transform-origin: 90px 160px; }
 .cat-walkbody, .cat-walk-shadow { opacity: 0; }
@@ -883,13 +886,16 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .cat--walk .cat-walkbody, .cat--leap .cat-walkbody, .cat--walk .cat-walk-shadow { opacity: 1; }
 /* On the move the head turns toward where the cat is going: the face slides over and
    the far eye narrows, so head and body read as one cat rather than a face on a card. */
-.cat-front { transform-origin: 98px 126px; }
-.cat-face, .cat-eye-far { transition: transform .24s ease; }
-.cat-eye-far { transform-box: fill-box; transform-origin: center; }
-.cat--walk .cat-front, .cat--leap .cat-front { transform: translate(-6px, 3px) rotate(-3deg); }
-.cat--walk .cat-face, .cat--leap .cat-face { transform: translateX(-4.5px); }
-.cat--walk .cat-eye-far, .cat--leap .cat-eye-far { transform: scaleX(.82); }
-.cat--walk .cat-look, .cat--leap .cat-look { transform: translate(-1.6px, .4px); }
+.cat-front { transform-origin: 90px 126px; }
+.cat-neckwear { transform-origin: 90px 125px; transition: transform .24s ease; }
+.cat-face, .cat-eye { transition: transform .24s ease; }
+.cat-eye { transform-box: fill-box; transform-origin: center; }
+:is(.cat--walk, .cat--leap) .cat-neckwear { transform: translate(calc(-11px * var(--turn)), -1px) rotate(calc(19deg * var(--turn))) scale(.76, .8); }
+:is(.cat--walk, .cat--leap) .cat-front { transform: translate(calc(6px * var(--turn)), 3px) rotate(calc(3deg * var(--turn))); }
+:is(.cat--walk, .cat--leap) .cat-face { transform: translateX(calc(4.5px * var(--turn))); }
+.pet:not(.pet--facing-right) :is(.cat--walk, .cat--leap) .cat-eye-left,
+.pet--facing-right :is(.cat--walk, .cat--leap) .cat-eye-right { transform: scaleX(.82); }
+:is(.cat--walk, .cat--leap) .cat-look { transform: translate(calc(1.6px * var(--turn)), .4px); }
 .cat--walk .cat-head-gaze, .cat--leap .cat-head-gaze { transform: none; }
 .cat--walk .cat-groom-paw, .cat--leap .cat-groom-paw { display: none !important; }
 /* Walking: jointed legs in a cat's lateral gait (back-left, front-left, back-right,
@@ -1279,7 +1285,7 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .cat-wink, .cat-smile, .cat-tongue, .cat-ask { display: none; }
 .cat-tongue { transform-box: fill-box; transform-origin: center top; }
 .cat-ask { transform-box: fill-box; transform-origin: 20% 100%; }
-.pet--cat.pet--act-wink .cat-eye:not(.cat-eye-far) { animation: cat-wink-eye 1.1s ease-in-out; }
+.pet--cat.pet--act-wink .cat-eye-right { animation: cat-wink-eye 1.1s ease-in-out; }
 .pet--cat.pet--act-wink .cat-wink { display: block; opacity: 0; animation: cat-wink-line 1.1s ease-in-out; }
 .pet.pet--act-wink .cat-head { animation: cat-wink-head 1.1s ease-in-out; }
 .pet--cat.pet--act-smile .pet-eyes, .pet--cat.pet--act-askpet .pet-mouth, .pet--cat.pet--act-smile .pet-mouth, .pet--cat.pet--act-wink .pet-mouth { display: none; }
@@ -1337,10 +1343,9 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 :where(.pet--idle.pet--face-grumpy) .cat-tail { animation: cat-tail-twitch .45s ease-in-out infinite; }
 :where(.pet--idle.pet--face-excited) .cat-tail { animation: cat-tail-playful 1.1s ease-in-out infinite; }
 :where(.pet--idle.pet--face-drowsy) .pet-body { animation-duration: 7s; }
-/* Feelings shown on and around the head. Text emotes stay readable when the cat faces right. */
+/* Feelings shown on and around the head. */
 .cat-eyes-squeeze, .cat-blush-strong, .cat-emote { display: none; }
 .cat-emote { transform-box: fill-box; transform-origin: center bottom; }
-.pet--facing-right .cat-emote-question text, .pet--facing-right .cat-zzz { transform: scaleX(-1); transform-box: fill-box; transform-origin: center; }
 .cat-sparkle { transform-box: fill-box; transform-origin: center; animation: cat-sparkle 1.2s ease-in-out infinite; }
 @keyframes emote-pop { 0% { opacity: 0; transform: translateY(4px) scale(.3); } 22% { opacity: 1; transform: translateY(-2px) scale(1.12); } 36%, 80% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-4px); } }
 @keyframes cat-sparkle { 0%, 100% { opacity: 0; transform: scale(.3); } 40% { opacity: 1; transform: scale(1) rotate(20deg); } 70% { opacity: .8; transform: scale(.8) rotate(35deg); } }

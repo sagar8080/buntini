@@ -13,7 +13,8 @@ export type Favourite = 'cheeks' | 'chin' | 'ears';
 export function zoneAt(x: number, y: number): Zone | null {
   if (y >= 149 && y <= 165 && x >= 55 && x <= 125) return 'paws';
   if (x >= 123 && y > 114 && y <= 164 && x <= 160) return 'tail';
-  if (y >= 40 && y < 70 && x >= 50 && x <= 130 && (x < 80 || x > 100)) return 'ears';
+  if (y >= 36 && y < 70 && x >= 46 && x <= 134 && (x < 80 || x > 100)) return 'ears';
+  if (y >= 52 && y < 58 && x >= 84 && x <= 100) return 'head';
   if (((x - 90) / 44) ** 2 + ((y - 93) / 36) ** 2 <= 1) {
     if (y >= 113 && Math.abs(x - 90) <= 16) return 'chin';
     if (y >= 97 && Math.abs(x - 90) > 16) return 'cheeks';
