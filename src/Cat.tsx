@@ -209,7 +209,6 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
           paw move independently without cutting a line across the chest. */}
       <path d="M66 122Q90 130 114 122C109 136 120 148 109 158H71C60 148 71 136 66 122Z" fill={url('chest')} />
       <path d="M73 124Q75 137 84 140L83 137Q86 142 90 144Q94 142 97 137L96 140Q105 137 107 124Z" fill={url('bib')} />
-      <path d="M90 144L94 159H86Z" fill={deep} opacity=".58" />
       {([-1, 1] as const).map(side => <g key={side} className={side < 0 ? 'cat-paw cat-paw-left' : 'cat-paw cat-paw-right'}>
         <g transform={side < 0 ? undefined : 'translate(180 0) scale(-1 1)'}>
           <path d="M68 134Q65 143 70 151M88 144L87 154" stroke={contour} strokeWidth="1.55" strokeOpacity=".65" strokeLinecap="round" />
