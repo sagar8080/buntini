@@ -553,7 +553,11 @@ export function usePetLife(ref: RefObject<HTMLDivElement | null>, { alive, state
     // A point on the page in the cat's own 180 × 180 drawing, and which side of it.
     const where = (clientX: number, clientY: number) => {
       const rect = (element.querySelector('svg') ?? element).getBoundingClientRect();
-      return { x: (clientX - rect.left) / rect.width * 180, y: (clientY - rect.top) / rect.height * 180, side: clientX < rect.left + rect.width / 2 ? -1 : 1 };
+      // The square SVG is centred in a slightly taller desktop button.
+      const size = Math.min(rect.width, rect.height) || 1;
+      const dx = clientX - rect.left - rect.width / 2;
+      const dy = clientY - rect.top - rect.height / 2;
+      return { x: 90 + dx * 180 / size, y: 90 + dy * 180 / size, side: dx < 0 ? -1 : 1 };
     };
     const zoneUnder = (point: { x: number; y: number }): Zone | null => live.current.cat ? zoneAt(point.x, point.y) : 'head';
     // While a purr lasts: its level for the CSS, the purr held until it fades, and a slow

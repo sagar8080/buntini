@@ -20,9 +20,10 @@ function pet(petting: Petting, zone: Zone, ms: number, context = calm, from = 0,
 
 test('each part of the seated cat is its own zone', () => {
   const cases: [number, number, Zone | null][] = [
-    [52, 38, 'ears'], [132, 53, 'ears'], [92, 54, 'head'], [90, 45, null],
-    [64, 55, 'ears'], [116, 55, 'ears'], [90, 70, 'head'], [62, 106, 'cheeks'], [118, 106, 'cheeks'], [90, 120, 'chin'],
-    [90, 138, 'chest'], [66, 138, 'back'], [114, 140, 'back'], [79, 156, 'paws'], [63, 160, 'paws'], [145, 128, 'tail'],
+    [52, 31, 'ears'], [132, 53, 'ears'], [92, 45, 'head'], [90, 40, null],
+    [64, 55, 'ears'], [116, 55, 'ears'], [90, 70, 'head'], [62, 99, 'cheeks'], [118, 99, 'cheeks'], [90, 113, 'chin'],
+    [90, 125, 'chest'], [90, 138, 'chest'], [66, 138, 'back'], [114, 140, 'back'], [53, 144, 'back'], [127, 144, 'back'],
+    [79, 156, 'paws'], [63, 160, 'paws'], [118, 157, 'paws'], [145, 128, 'tail'], [132, 153, 'tail'], [131, 123, null],
     [10, 10, null], [170, 60, null], [90, 175, null],
   ];
   for (const [x, y, zone] of cases) assert.equal(zoneAt(x, y), zone, `${x},${y}`);

@@ -546,7 +546,7 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .research-evidence small { font-size: 11px; display: block; margin-top: 5px; }
 .research-evidence p { font-size: 11px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 /* Cat parts and motion personalities. Motion rules come first so state reactions win. */
-.cat-tail { transform-origin: 110px 154px; animation: cat-tail 3.6s ease-in-out infinite; }
+.cat-tail { transform-origin: 123px 157px; animation: cat-tail 3.6s ease-in-out infinite; }
 /* Ears swivel on their own (--ear-left/right) and both turn forward, and the pupils widen,
    as the pointer comes near (--near); see usePetLife.ts. */
 .cat-ear-left { transform-origin: 72px 70px; transition: transform .3s ease; transform: rotate(calc(var(--ear-left, 0) * 1deg + var(--near, 0) * 5deg)); }
@@ -612,7 +612,8 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .pet--motion-sleepy.pet--idle:not(:hover) .cat-head-gaze, .pet--motion-sleepy.pet--idle:not(:hover) .cat-look { transform: none; }
 .cat-eyes-happy, .cat-yawn, .cat-frown, .cat-groom-paw, .cat-hearts { display: none; }
 .cat-yawn { transform-box: fill-box; transform-origin: center top; }
-.cat-groom-paw { transform-box: fill-box; transform-origin: center; }
+.cat-groom-paw { transform-origin: 106px 133px; }
+.cat-pads { opacity: 0; }
 .cat-heart { transform-box: fill-box; transform-origin: center; opacity: 0; animation: cat-heart 1.6s ease-out infinite; }
 .pet.pet--act-tilt .cat-head { animation: cat-tilt 1.6s ease-in-out; }
 .pet.pet--act-tilt:not(.pet--cat) .pet-body { animation: body-tilt 1.6s ease-in-out; }
@@ -735,7 +736,7 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 @keyframes pet-slowblink { 0%, 100% { transform: scaleY(1); } 35%, 62% { transform: scaleY(.12); } }
 @keyframes cat-ear-flick { 30% { transform: rotate(-12deg); } 60% { transform: rotate(4deg); } }
 @keyframes cat-tail-big { 30% { transform: rotate(-14deg); } 65% { transform: rotate(16deg); } }
-@keyframes cat-groom { 0%, 100% { transform: none; } 20%, 80% { transform: translate(-10px, -40px) rotate(-18deg); } 30%, 50%, 70% { transform: translate(-10px, -42px) rotate(-24deg); } 40%, 60% { transform: translate(-9px, -38px) rotate(-14deg); } }
+@keyframes cat-groom { 0%, 100% { transform: none; } 20%, 80% { transform: rotate(-198deg); } 30%, 50%, 70% { transform: rotate(-208deg) scaleY(1.12); } 40%, 60% { transform: rotate(-190deg) scaleY(.94); } }
 @keyframes cat-groom-head { 20%, 80% { transform: rotate(5deg) translateY(2px); } }
 @keyframes cat-yawn { 0%, 100% { transform: scale(.3); } 30%, 70% { transform: scale(1); } }
 @keyframes cat-yawn-head { 30%, 70% { transform: rotate(-4deg) translateY(-2px); } }
@@ -823,8 +824,8 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 /* Asleep, a cat tucks in: paws under, body low and round, head sunk a little. A dreaming
    paw slips out to paddle. It sinks slowly and gets up briskly. */
 .pet--cat.pet--asleep .cat-sit { transform: translateY(2.5px) scale(1.04, .95); transition-duration: 1.2s; }
-.pet--cat.pet--asleep .cat-front { transform: translateY(4px); transition-duration: 1.2s; }
-.pet--cat.pet--asleep:not(.pet--act-dream) .cat-paw-left, .pet--cat.pet--asleep .cat-paw-right { opacity: 0; transition: opacity .3s ease; }
+.pet--cat.pet--asleep .cat-front { transform: translateY(10px) rotate(-3deg); transition-duration: 1.2s; }
+.pet--cat.pet--asleep .cat-hind-paw, .pet--cat.pet--asleep:not(.pet--act-dream) .cat-paw-left, .pet--cat.pet--asleep .cat-paw-right { opacity: 0; transition: opacity .3s ease; }
 /* Turning round on the spot before it lies down. */
 .pet.pet--act-circle .pet-body { animation: cat-circle 1.8s ease-in-out; }
 @keyframes cat-circle { 0%, 100% { transform: none; } 22% { transform: translateY(-3px) scaleX(.12); } 40%, 58% { transform: translateY(-1px) scaleX(-1); } 78% { transform: translateY(-3px) scaleX(.12); } }
@@ -898,7 +899,7 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .cat-neckwear { transform-origin: 90px 125px; transition: transform .24s ease; }
 .cat-face, .cat-eye { transition: transform .24s ease; }
 .cat-eye { transform-box: fill-box; transform-origin: center; }
-:is(.cat--walk, .cat--leap) .cat-neckwear { transform: translate(calc(-11px * var(--turn)), -1px) rotate(calc(19deg * var(--turn))) scale(.76, .8); }
+:is(.cat--walk, .cat--leap) .cat-neckwear { transform: translate(calc(-9px * var(--turn)), 1px) rotate(calc(15deg * var(--turn))) scale(.78, .78); }
 :is(.cat--walk, .cat--leap) .cat-front { transform: translate(calc(6px * var(--turn)), 3px) rotate(calc(3deg * var(--turn))); }
 :is(.cat--walk, .cat--leap) .cat-face { transform: translateX(calc(4.5px * var(--turn))); }
 .pet:not(.pet--facing-right) :is(.cat--walk, .cat--leap) .cat-eye-left,
@@ -909,9 +910,9 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 /* petKinematics.ts positions both layers of every leg around their local
    joints. Keep the planted foot out of the idle and orb animations. */
 .walk-leg, .walk-shin, .walk-paw { transform-box: view-box; transform-origin: 0 0; }
-.walk-tail { transform-origin: 150px 122px; }
-.walk-tail-tip { transform-origin: 166px 90px; }
-.cat-walkbody { transform-origin: 124px 128px; transition: opacity .13s ease; }
+.walk-tail { transform-origin: 144px 121px; }
+.walk-tail-tip { transform-origin: 162px 90px; }
+.cat-walkbody { transform-origin: 115px 127px; transition: opacity .13s ease; }
 .pet.pet--cat :is(.cat--walk, .cat--leap) :is(.pet-body, .pet-shadow) { animation: none; transform: none; }
 .cat--leap .cat-sit, .cat--leap .cat-walkbody, .cat--leap .pet-shadow { transition: none; }
 .pet.pet--cat.pet--dashing .cat-ear-left { transform: rotate(-26deg) translateY(4px); transition: transform .2s; }
@@ -1337,12 +1338,18 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 @keyframes cat-sigh { 0%, 100% { transform: none; } 30% { transform: translateY(-1.5px) scale(1.02, 1.035); } 55%, 75% { transform: translateY(2.5px) scale(1.02, .955); } }
 @keyframes cat-sigh-head { 30% { transform: rotate(-2deg) translateY(-1px); } 55%, 80% { transform: rotate(3deg) translateY(3px); } }
 /* A wave hello with the right paw, and a smile. */
-.pet.pet--act-wave .cat-groom-paw { display: block; animation: cat-wave 2s ease-in-out; }
+.pet.pet--act-wave .cat-groom-paw { display: block; animation: cat-wave 2s ease-in-out; transform-origin: 106px 130px; }
 .pet.pet--act-wave .cat-paw-right { opacity: 0; }
 .pet--cat.pet--act-wave .pet-eyes, .pet--cat.pet--act-wave .pet-mouth { display: none; }
 .pet--cat.pet--act-wave .cat-eyes-happy, .pet--cat.pet--act-wave .cat-smile { display: block; }
 .pet.pet--act-wave .cat-head { animation: cat-wave-head 2s ease-in-out; }
-@keyframes cat-wave { 0%, 100% { transform: none; } 18% { transform: translate(22px, -56px) rotate(-12deg); } 30%, 54% { transform: translate(24px, -58px) rotate(16deg); } 42%, 66% { transform: translate(22px, -57px) rotate(-14deg); } 80% { transform: translate(22px, -56px); } }
+.pet.pet--act-wave .cat-pads { animation: cat-show-pads 2s ease-in-out; }
+@keyframes cat-show-pads { 0%, 8%, 92%, 100% { opacity: 0; } 18%, 80% { opacity: 1; } }
+@keyframes cat-wave {
+  0%, 100% { transform: none; }
+  18%, 42%, 66% { transform: rotate(-148deg) scaleY(1.15); }
+  30%, 54%, 80% { transform: rotate(-120deg) scaleY(1.08); }
+}
 @keyframes cat-wave-head { 20%, 80% { transform: rotate(-5deg); } }
 /* A blep: the tip of the tongue left out, for no reason. */
 .pet.pet--act-blep { --lid: .22; }
@@ -1409,7 +1416,7 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .pet.pet--act-bashful .cat-paw-right { opacity: 0; }
 .pet.pet--act-bashful .cat-tail { animation: cat-tail-big 2.4s ease-in-out; }
 @keyframes cat-bashful-head { 20%, 80% { transform: rotate(-9deg) translate(-2px, 2px); } 50% { transform: rotate(-7deg) translate(-2px, 2px); } }
-@keyframes cat-bashful-paw { 0%, 100% { transform: none; } 22%, 78% { transform: translate(-8px, -38px) rotate(-14deg); } 50% { transform: translate(-8px, -39px) rotate(-10deg); } }
+@keyframes cat-bashful-paw { 0%, 100% { transform: none; } 22%, 78% { transform: rotate(-205deg); } 50% { transform: rotate(-211deg) scaleY(1.06); } }
 /* Curious: head tilted, ears forward, pupils wide. */
 .pet.pet--act-curious .cat-head { animation: cat-tilt 2.2s ease-in-out; }
 .pet.pet--act-curious .cat-pupil { transform: scale(1.25); }

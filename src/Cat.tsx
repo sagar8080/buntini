@@ -29,7 +29,6 @@ const ink = '#2A2230';
 export type CatPose = 'sit' | 'walk' | 'leap';
 
 export default function Cat({ id, look, pose = 'sit', alive = true }: { id: string; look: PetLook; pose?: CatPose; alive?: boolean }) {
-  const idPrefix = id;
   const url = (name: string) => `url(#${id}-${name})`;
   const coatName = Object.hasOwn(palettes, look.coat) ? look.coat : 'ginger';
   const coat = palettes[coatName];
@@ -54,9 +53,10 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
   const edge = url('edge');
   const rim = dark ? mix(coat.base, '#E5DBFF', .4) : mix(coat.outline, coat.base, .18);
   const contour = dark ? mix(coat.base, '#B9B1CD', .21) : mix(coat.outline, ink, .21);
+  const legEdge = dark ? mix(coat.base, '#B9B1CD', .14) : coat.outline;
   const line = { stroke: edge, strokeWidth: 1.95, strokeLinejoin: 'round' as const };
   // A 3.6-wide outline under the fills leaves 1.8 visible around the legs.
-  // Legs keep a flat outline: their joints move them far from where the gradient falls.
+  // Use a single outline colour on joints that rotate away from the body gradient.
   const paint = (outline: boolean, color: string, tone = edge) => outline ? { fill: tone, stroke: tone, strokeWidth: 3.6, strokeLinejoin: 'round' as const } : { fill: color };
 
   // A walking leg is jointed: the upper leg turns at the hip (x, 131), the lower leg at
@@ -64,28 +64,27 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
   // Each joint sits at its group's origin; petKinematics.ts drives all three groups.
   // Legs are drawn in two layers, outline underneath and fill on top (see `paint`), so
   // the joints, and the near legs' tops, merge into one silhouette without seams.
-  const leg = (x: number, id: 'nf' | 'nb' | 'ff' | 'fb', end: 'front' | 'back', far: boolean, outline: boolean) => {
-    const fill = `url(#${idPrefix}-leg${far ? '-far' : ''})`;
-    const pawFill = far ? farPaw : `url(#${idPrefix}-paw)`;
-    const layer = () => {
-      return <g className={`walk-leg leg-${id} ${end}`}>
-        <path d="M-7.6 -4C-7.6 -8 7.6 -8 7.6 -4L5.3 13.2C4.6 16.2 -4.6 16.2 -5.3 13.2Z" {...paint(outline, fill, coat.outline)} />
+  const leg = (x: number, joint: 'nf' | 'nb' | 'ff' | 'fb', end: 'front' | 'back', far: boolean, outline: boolean) => {
+    const fill = url(far ? 'leg-far' : 'leg');
+    const pawFill = far ? farPaw : url('paw');
+    return <g transform={`translate(${x} 131)`} key={joint}>
+      <g className={`walk-leg leg-${joint} ${end}`}>
+        <path d="M-8.3 -4C-7 -9 7 -9 8.3 -4Q10 4 6 13.2C5 17 -5 17 -6 13.2Q-10 4 -8.3 -4Z" {...paint(outline, fill, legEdge)} />
         <g transform="translate(0 14)"><g className="walk-shin">
-          <path d="M-4.6 -2.6C-4.6 -4.6 4.6 -4.6 4.6 -2.6L3.6 12.2C3.5 14.4 -3.5 14.4 -3.6 12.2Z" {...paint(outline, fill, coat.outline)} />
+          <path d="M-5.4 -2.6Q0 -5 5.4 -2.6Q6.2 4 4.7 13Q0 15 -4.7 13Q-6.2 4 -5.4 -2.6Z" {...paint(outline, fill, legEdge)} />
           <g transform="translate(0 13)"><g className="walk-paw">
-            <path d="M-7.4 1.8C-7.4 -1.2 -4.6 -3 -1.2 -3C2.6 -3 4.8 -1.2 4.8 1.8C4.8 4.3 2.4 5.4 -1.4 5.4C-5.1 5.4 -7.4 4.3 -7.4 1.8Z" {...paint(outline, pawFill, coat.outline)} />
-            {!outline && !far && <path d="M-4.6 2.6V4.6M-1.4 2.8V5" stroke={coat.outline} strokeWidth="1" strokeLinecap="round" strokeOpacity=".5" />}
+            <path d="M-8.6 1C-8.6 -2.5 -5 -4.5 -1 -4.5C3 -4.5 5.7 -2.8 5.7 .6C5.7 4 2.7 5.4 -1.5 5.4C-6 5.4 -8.6 4.4 -8.6 1Z" {...paint(outline, pawFill, legEdge)} />
+            {!outline && !far && <path d="M-5.4 1.7Q-6.4 3 -5.5 4.6M-2.2 2Q-3 3.4 -2.3 5" stroke={coat.outline} strokeWidth="1" strokeLinecap="round" strokeOpacity=".5" />}
           </g></g>
         </g></g>
-      </g>;
-    };
-    return <g transform={`translate(${x} 131)`} key={id}>{layer()}</g>;
+      </g>
+    </g>;
   };
-  const torso = 'M96 128C96 116 106 110 120 110H134C146 110 153 117 153 128C153 139 146 145 134 145H112C102 145 96 139 96 128Z';
-  const body = 'M68 118C66 128 54 135 55 147C55 158 62 161 71 161Q90 164 109 161C118 161 125 158 125 147C126 135 114 128 112 118Z';
+  const torso = 'M78 104C84 95 95 94 107 101C120 108 124 99 138 105C149 110 153 122 149 134C145 146 136 148 125 144Q115 142 103 145C92 148 82 143 80 136L77 137Q76 135 77 131L74 132Q77 126 76 120C74 114 75 109 78 104Z';
+  const body = 'M68 109C65 117 59 121 59 129Q59 131 57 133C48 140 49 158 64 160Q90 165 116 160C131 158 132 140 123 133Q121 131 121 129C121 121 115 117 112 109Z';
   const head = 'M49 93C49 74 61 60 80 56Q87 55 92 50Q93 53 91 55Q96 54 100 52L98 56C117 58 131 73 131 93Q131 97 135 100L131 101Q132 105 135 107L128 108C122 121 107 127 90 127C73 127 58 121 52 108L45 107Q48 105 49 101L45 100Q49 97 49 93Z';
-  const sitTail = 'M106 147C130 154 145 141 141 131C139 126 134 126 134 120C134 114 140 111 147 114C160 120 161 135 155 145C147 158 129 165 108 161Z';
-  const tailBase = 'M150 122C164 118 170 104 166 90', tailTip = 'M166 90C164 83 159 81 157 85';
+  const sitTail = 'M108 145C122 147 140 145 140 135C140 130 134 132 133 126C131 116 144 112 152 119C164 129 158 149 143 156Q130 163 108 161Z';
+  const tailBase = 'M144 121C159 119 170 103 162 90', tailTip = 'M162 90C159 85 152 85 151 91';
   const outerEar = 'M52 82C46 71 44 49 49 39C53 31 72 47 82 59L74 81Z';
   const ear = (fill: string) => <>
     <path d={outerEar} fill={fill} {...line} />
@@ -131,9 +130,20 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
       <radialGradient id={`${id}-head`} cx="76" cy="70" r="48" gradientUnits="userSpaceOnUse"><stop stopColor={mix(coat.base, '#ffffff', dark ? .15 : .3)} /><stop offset="1" stopColor={coat.base} /></radialGradient>
       <radialGradient id={`${id}-head-form`} cx="83" cy="80" r="50" gradientUnits="userSpaceOnUse"><stop offset=".47" stopColor={deep} stopOpacity="0" /><stop offset=".9" stopColor={deep} stopOpacity=".57" /><stop offset="1" stopColor={deep} stopOpacity=".37" /></radialGradient>
       {/* The top of the body sits in the head's shadow. */}
-      <linearGradient id={`${id}-body`} x1="0" y1="122" x2="0" y2="164" gradientUnits="userSpaceOnUse"><stop stopColor={mix(coat.base, coat.outline, .25)} /><stop offset=".26" stopColor={coat.base} /><stop offset="1" stopColor={coat.base} /></linearGradient>
-      <radialGradient id={`${id}-body-form`} cx="83" cy="134" r="38" gradientUnits="userSpaceOnUse"><stop offset=".5" stopColor={deep} stopOpacity="0" /><stop offset="1" stopColor={deep} stopOpacity=".72" /></radialGradient>
-      <linearGradient id={`${id}-bib`} x1="0" y1="126" x2="0" y2="160" gradientUnits="userSpaceOnUse"><stop stopColor={mix(coat.belly, coat.shade, .6)} /><stop offset=".28" stopColor={coat.belly} /></linearGradient>
+      <clipPath id={`${id}-body-clip`}><path d={body} /></clipPath>
+      {tabby && <clipPath id={`${id}-tail-clip`}><path d={sitTail} /></clipPath>}
+      <linearGradient id={`${id}-body`} x1="0" y1="110" x2="0" y2="163" gradientUnits="userSpaceOnUse">
+        <stop stopColor={deep} /><stop offset=".44" stopColor={coat.base} /><stop offset="1" stopColor={coat.shade} />
+      </linearGradient>
+      <radialGradient id={`${id}-body-form`} cx="86" cy="134" r="42" gradientUnits="userSpaceOnUse">
+        <stop offset=".53" stopColor={deep} stopOpacity=".65" /><stop offset=".78" stopColor={deep} stopOpacity="0" /><stop offset="1" stopColor={contour} stopOpacity=".32" />
+      </radialGradient>
+      <linearGradient id={`${id}-bib`} x1="0" y1="116" x2="0" y2="150" gradientUnits="userSpaceOnUse">
+        <stop stopColor={mix(coat.belly, deep, .48)} /><stop offset=".46" stopColor={coat.belly} /><stop offset="1" stopColor={mix(coat.belly, coat.shade, .36)} />
+      </linearGradient>
+      <linearGradient id={`${id}-sleeve`} x1="0" y1="0" x2="0" y2="1">
+        <stop stopColor={coat.base} stopOpacity="0" /><stop offset=".6" stopColor={coat.base} /><stop offset="1" stopColor={coat.shade} />
+      </linearGradient>
       <linearGradient id={`${id}-ruff`} x1="0" y1="124.5" x2="0" y2="129" gradientUnits="userSpaceOnUse"><stop stopColor={coat.belly} stopOpacity="0" /><stop offset="1" stopColor={coat.belly} /></linearGradient>
       <radialGradient id={`${id}-muzzle`} cx=".5" cy=".5" r=".58"><stop stopColor={coat.belly} /><stop offset=".74" stopColor={coat.belly} /><stop offset="1" stopColor={coat.belly} stopOpacity="0" /></radialGradient>
       <radialGradient id={`${id}-mask`} cy=".5"><stop stopColor={coat.point} stopOpacity=".95" /><stop offset=".4" stopColor={coat.point} stopOpacity=".82" /><stop offset=".75" stopColor={coat.point} stopOpacity=".38" /><stop offset="1" stopColor={coat.point} stopOpacity="0" /></radialGradient>
@@ -147,10 +157,12 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
       <linearGradient id={`${id}-nose`} x1="0" y1="0" x2="0" y2="1"><stop stopColor={mix(coat.nose, '#ffffff', .13)} /><stop offset="1" stopColor={mix(coat.nose, '#94374D', .5)} /></linearGradient>
       <linearGradient id={`${id}-ear-tip`} x1="54" y1="38" x2="64" y2="74" gradientUnits="userSpaceOnUse"><stop stopColor="#fff" stopOpacity=".3" /><stop offset=".4" stopColor={coat.outline} stopOpacity="0" /><stop offset="1" stopColor={coat.outline} stopOpacity=".32" /></linearGradient>
       <linearGradient id={`${id}-inner-ear`} x1="0" y1="43" x2="0" y2="69" gradientUnits="userSpaceOnUse"><stop stopColor={mix(coat.ear, '#A0444E', .45)} /><stop offset="1" stopColor={coat.ear} /></linearGradient>
-      <linearGradient id={`${id}-chest`} x1="0" y1="121" x2="0" y2="160" gradientUnits="userSpaceOnUse">
+      <linearGradient id={`${id}-chest`} x1="0" y1="111" x2="0" y2="160" gradientUnits="userSpaceOnUse">
         <stop stopColor={deep} /><stop offset=".42" stopColor={coat.base} /><stop offset="1" stopColor={mix(coat.base, coat.outline, .24)} />
       </linearGradient>
-      <linearGradient id={`${id}-paw`} x1="0" y1="0" x2="0" y2="1"><stop stopColor={mix(paws, '#ffffff', .25)} /><stop offset=".5" stopColor={paws} /><stop offset="1" stopColor={mix(paws, coat.outline, .2)} /></linearGradient>
+      <radialGradient id={`${id}-paw`} cx=".41" cy=".29" r=".75">
+        <stop stopColor={mix(paws, '#ffffff', dark ? .09 : .28)} /><stop offset=".6" stopColor={paws} /><stop offset="1" stopColor={mix(paws, coat.point ? ink : deep, .48)} />
+      </radialGradient>
       {look.accessory === 'bandana' && <linearGradient id={`${id}-cloth`} x1="0" y1="0" x2=".8" y2="1">
         <stop stopColor={mix(accent, ink, .27)} /><stop offset=".43" stopColor={accent} /><stop offset="1" stopColor={mix(accent, '#932C31', .28)} />
       </linearGradient>}
@@ -165,97 +177,108 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
       <radialGradient id={`${id}-bell`} cx=".36" cy=".3" r=".75"><stop stopColor="#FFF1B0" /><stop offset=".45" stopColor="#F6C945" /><stop offset="1" stopColor="#C9921F" /></radialGradient>
       {alive && <>
       <linearGradient id={`${id}-tongue`} x1="0" y1="0" x2="0" y2="1"><stop stopColor="#D9607A" /><stop offset=".45" stopColor="#F27D93" /><stop offset="1" stopColor="#FF9DB0" /></linearGradient>
+      <clipPath id={`${id}-torso-clip`}><path d={torso} /></clipPath>
       <linearGradient id={`${id}-walk-tail`} x1="150" y1="124" x2="160" y2="84" gradientUnits="userSpaceOnUse"><stop stopColor={mix(tail, coat.outline, .25)} /><stop offset=".45" stopColor={tail} /><stop offset="1" stopColor={mix(tail, '#ffffff', .1)} /></linearGradient>
       <linearGradient id={`${id}-coat`} x1="0" y1="106" x2="0" y2="146" gradientUnits="userSpaceOnUse"><stop stopColor={mix(coat.base, '#ffffff', .16)} /><stop offset=".35" stopColor={coat.base} /><stop offset=".75" stopColor={coat.base} /><stop offset="1" stopColor={coat.shade} /></linearGradient>
-      <radialGradient id={`${id}-torso-form`} cx="118" cy="116" r="38" gradientUnits="userSpaceOnUse"><stop offset=".55" stopColor={deep} stopOpacity="0" /><stop offset="1" stopColor={deep} stopOpacity=".6" /></radialGradient>
-      <radialGradient id={`${id}-neck`} cx="112" cy="120" r="20" gradientUnits="userSpaceOnUse"><stop stopColor={coat.outline} stopOpacity=".3" /><stop offset="1" stopColor={coat.outline} stopOpacity="0" /></radialGradient>
-      <linearGradient id={`${id}-leg`} x1="0" y1="0" x2="1" y2="0"><stop stopColor={coat.point ?? coat.base} /><stop offset=".65" stopColor={coat.point ?? coat.base} /><stop offset="1" stopColor={coat.shade} /></linearGradient>
+      <radialGradient id={`${id}-torso-form`} cx="111" cy="119" r="40" gradientUnits="userSpaceOnUse"><stop offset=".54" stopColor={deep} stopOpacity="0" /><stop offset="1" stopColor={deep} stopOpacity=".4" /></radialGradient>
+      <radialGradient id={`${id}-neck`} cx="95" cy="113" r="31" gradientUnits="userSpaceOnUse"><stop stopColor={coat.outline} stopOpacity=".3" /><stop offset="1" stopColor={coat.outline} stopOpacity="0" /></radialGradient>
+      <linearGradient id={`${id}-leg`} x1="0" y1="0" x2="1" y2="0"><stop stopColor={coat.point ?? coat.base} /><stop offset=".65" stopColor={coat.point ?? coat.base} /><stop offset="1" stopColor={coat.point ? mix(coat.point, ink, .35) : coat.shade} /></linearGradient>
       <linearGradient id={`${id}-leg-far`} x1="0" y1="0" x2="1" y2="0"><stop stopColor={farLeg} /><stop offset="1" stopColor={mix(farLeg, coat.outline, .3)} /></linearGradient>
-      <linearGradient id={`${id}-belly`} x1="100" y1="0" x2="136" y2="0" gradientUnits="userSpaceOnUse"><stop stopColor={coat.belly} /><stop offset=".4" stopColor={coat.belly} /><stop offset="1" stopColor={coat.belly} stopOpacity="0" /></linearGradient>
+      <linearGradient id={`${id}-belly`} x1="91" y1="0" x2="130" y2="0" gradientUnits="userSpaceOnUse"><stop stopColor={coat.belly} /><stop offset=".4" stopColor={coat.belly} /><stop offset="1" stopColor={coat.belly} stopOpacity="0" /></linearGradient>
       <radialGradient id={`${id}-yarn`} cx=".38" cy=".32" r=".75"><stop stopColor={mix(accent, '#ffffff', .35)} /><stop offset=".5" stopColor={accent} /><stop offset="1" stopColor={mix(accent, '#1D1720', .35)} /></radialGradient>
       <linearGradient id={`${id}-heart`} x1="0" y1="0" x2="0" y2="1"><stop stopColor="#FF9BB0" /><stop offset="1" stopColor="#F0577A" /></linearGradient>
       </>}
     </defs>
     {/* Soft shadows: a wide one under the cat and a darker one where the paws touch down. */}
     <g className="pet-shadow cat-sit-shadow"><ellipse cx="90" cy="165" rx="44" ry="7" fill={url('shadow')} /><ellipse cx="90" cy="164" rx="34" ry="3.6" fill={url('shadow')} /></g>
-    {alive && <g className="pet-shadow cat-walk-shadow"><ellipse className="cat-travel" cx="114" cy="165" rx="52" ry="7" fill={url('shadow')} /></g>}
+    {alive && <g className="pet-shadow cat-walk-shadow"><ellipse className="cat-travel" cx="110" cy="165" rx="51" ry="7" fill={url('shadow')} /></g>}
     <g className="pet-body">
       {/* Seated body. While walking it fades out and the walking body below fades in;
           the head never changes, so switching poses reads as the cat getting up. */}
       <g className="cat-sit">
       <g className="cat-tail">
         <path d={sitTail} fill={url('tail')} />
-        {tabby && <path d="M140 129Q148 128 154 121L157 126Q151 132 142 133ZM142 137Q149 141 158 138L155 144Q146 146 139 141ZM133 145Q136 152 145 155L139 158Q131 155 129 147Z" fill={coat.marks} />}
+        {tabby && <g clipPath={url('tail-clip')}>
+          <path d="M129 142Q135 157 145 161M139 137Q148 144 160 139M141 131Q152 132 157 121" stroke={coat.marks} strokeWidth="5.2" />
+          <path d="M130 113H154Q142 118 143 132H130Z" fill={tuft} />
+        </g>}
         <path d={sitTail} fill={url('tail-form')} />
-        {tabby && <path d="M135 122C132 115 142 109 151 117Q143 118 139 126Z" fill={tuft} opacity=".9" />}
-        <path d="M141 116Q147 115 152 122" stroke="#FFF5DF" strokeWidth="1.8" strokeLinecap="round" opacity=".46" />
+        <path d="M138 120Q144 115 150 121" stroke="#fff" strokeWidth="2" strokeLinecap="round" opacity=".38" />
         <path d={sitTail} {...line} />
       </g>
 
-      {/* Back paws peek out beside the front ones. */}
-      <g className="cat-paw cat-hind-paw">
-        <path d="M55 158C55 153 62 151 68 152C74 153 75 162 69 163C63 165 55 164 55 158Z" fill={url('paw')} {...line} />
-        <path d="M125 158C125 153 118 151 112 152C106 153 105 162 111 163C117 165 125 164 125 158Z" fill={url('paw')} {...line} />
-      </g>
+      {/* One silhouette from the shoulders to the rounded haunches. */}
       <path d={body} fill={url('body')} />
-      {coatName === 'calico' && <g>
-        <path d="M66 124C60 134 59 146 62 154C68 152 72 144 72 134C71 129 69 126 66 124Z" fill={coat.patchA} />
-        <path d="M114 124C120 134 121 144 118 152C112 150 108 142 108 134C109 129 111 126 114 124Z" fill={coat.patchB} />
-      </g>}
-      {tabby && <path d="M60 133Q64 137 71 137Q65 141 58 137ZM56 142Q62 146 69 145Q64 150 56 147ZM120 133Q116 137 109 137Q115 141 122 137ZM124 142Q118 146 111 145Q116 150 124 147Z" fill={coat.marks} />}
-      <path d={body} fill={url('body-form')} />
+      <g clipPath={url('body-clip')}>
+        {coatName === 'calico' && <>
+          <path d="M49 121Q67 119 66 131C65 141 73 141 69 151Q62 160 49 154Z" fill={coat.patchA} />
+          <path d="M131 115C106 118 119 130 112 136C104 145 121 157 131 152Z" fill={coat.patchB} />
+        </>}
+        {tabby && <path d="M56 124Q61 130 70 130Q64 134 55 130ZM52 134Q60 140 67 139Q62 144 52 141ZM51 144Q57 149 64 149Q59 153 51 151ZM124 124Q119 130 110 130Q116 134 125 130ZM128 134Q120 140 113 139Q118 144 128 141ZM129 144Q123 149 116 149Q121 153 129 151Z" fill={coat.marks} />}
+        <path d={body} fill={url('body-form')} />
+        <path d="M54 146Q54 140 59 137M126 146Q126 140 121 137" stroke="#fff" strokeOpacity={dark ? .12 : .28} strokeWidth="2.2" strokeLinecap="round" />
+      </g>
       <path d={body} {...line} />
-      {/* The forelegs taper down from the shoulders. An open top lets each
-          paw move independently without cutting a line across the chest. */}
-      <path d="M66 122Q90 130 114 122C109 136 120 148 109 158H71C60 148 71 136 66 122Z" fill={url('chest')} />
-      <path d="M73 124Q75 137 84 140L83 137Q86 142 90 144Q94 142 97 137L96 140Q105 137 107 124Z" fill={url('bib')} />
+      {/* The hind toes sit in front of the thighs but behind the two mittens. */}
+      <g className="cat-paw cat-hind-paw">
+        {([-1, 1] as const).map(side => <g key={side} transform={side < 0 ? undefined : 'translate(180 0) scale(-1 1)'}>
+          <path d="M57 156C59 151 69 150 74 154L76 162C69 165 54 165 57 156Z" fill={url('paw')} />
+          <path d="M62 152C53 154 53 167 75 162" stroke={edge} strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M60 162Q59 160 61 158" stroke={coat.outline} strokeOpacity=".65" strokeWidth="1.25" strokeLinecap="round" />
+        </g>)}
+      </g>
+
+      {/* A soft chest bridges the chin and the belly, including when asleep. */}
+      <path d="M69 111C65 119 60 130 64 143C67 153 75 160 90 160C105 160 113 153 116 143C120 130 115 119 111 111Z" fill={url('chest')} />
+      <path d="M68 115Q90 123 112 115C114 127 109 135 104 138L104 135Q101 143 96 145L96 142Q94 146 90 148Q86 146 84 142L84 145Q79 143 76 135L76 138C71 135 66 127 68 115Z" fill={url('bib')} />
       {([-1, 1] as const).map(side => <g key={side} className={side < 0 ? 'cat-paw cat-paw-left' : 'cat-paw cat-paw-right'}>
         <g transform={side < 0 ? undefined : 'translate(180 0) scale(-1 1)'}>
-          <path d="M68 134Q65 143 70 151M88 144L87 154" stroke={contour} strokeWidth="1.55" strokeOpacity=".65" strokeLinecap="round" />
-          <path d="M70 151C64 156 67 164 76 164H80C89 164 91 157 87 151Q81 147 70 151Z" fill={url('paw')} />
-          <path d="M72 150C64 154 65 164 76 164H80C89 164 91 157 87 151" stroke={edge} strokeWidth="1.8" strokeLinecap="round" />
-          <path d="M74 163Q73 160 75 158M81 163Q80 160 82 158" stroke={coat.outline} strokeWidth="1.3" strokeLinecap="round" opacity=".65" />
+          <path d="M67 133C63 140 65 149 68 154Q78 160 87 154L86 144" fill={url('sleeve')} />
+          <path d="M66 135Q63 142 67 151M85 147L85 150" stroke={contour} strokeWidth="1.6" strokeOpacity=".76" strokeLinecap="round" />
+          <path d="M67 151C70 148 76 147 80 148C86 148 89 152 89 157C89 162 84 164 77 164C68 164 64 162 64 157Q64 153 67 151Z" fill={url('paw')} />
+          <path d="M71 149C62 151 60 164 76 164H79C90 164 92 155 85 150" stroke={edge} strokeWidth="1.85" strokeLinecap="round" />
+          <path d="M71.5 163Q70 160 72.5 158.5M80 163.5Q81 160 79 158.5" stroke={coat.outline} strokeWidth="1.35" strokeLinecap="round" opacity=".72" />
+          <path d="M69 154Q71 151.5 74.5 151.4" stroke="#fff" strokeWidth="1.6" strokeOpacity={dark ? .18 : .4} strokeLinecap="round" />
         </g>
       </g>)}
       </g>
 
       {/* Walking body, side-on behind the head: far legs, tail, torso, near legs. */}
       {alive && <g className="cat-travel"><g className="cat-walkbody">
-        {[true, false].map(outline => <g key={String(outline)}>{leg(111, 'ff', 'front', true, outline)}{leg(146, 'fb', 'back', true, outline)}</g>)}
-        {/* Tail, near legs, neck and torso share one outline: every outline goes down
+        {[true, false].map(outline => <g key={String(outline)}>{leg(105, 'ff', 'front', true, outline)}{leg(140, 'fb', 'back', true, outline)}</g>)}
+        {/* Tail, near legs and torso share one outline: every outline goes down
             first, then every fill, so the parts merge into a single body with no seams. */}
         {[true, false].map(outline => <g key={String(outline)}>
           <g className="walk-tail">
-            <path d={tailBase} stroke={outline ? edge : url('walk-tail')} strokeWidth={outline ? 15 : 11.5} strokeLinecap="round" />
-            <g className="walk-tail-tip"><path d={tailTip} stroke={outline ? edge : mix(tail, '#ffffff', .1)} strokeWidth={outline ? 15 : 11.5} strokeLinecap="round" /></g>
+            <path d={tailBase} stroke={outline ? edge : url('walk-tail')} strokeWidth={outline ? 18 : 14.4} strokeLinecap="round" />
+            {tabby && !outline && <path d={tailBase} stroke={coat.marks} strokeWidth="14.4" strokeDasharray="5 7" strokeDashoffset="-2" />}
+            <g className="walk-tail-tip"><path d={tailTip} stroke={outline ? edge : (tabby ? tuft : mix(tail, '#ffffff', .1))} strokeWidth={outline ? 18 : 14.4} strokeLinecap="round" /></g>
           </g>
-          {leg(101, 'nf', 'front', false, outline)}
-          {leg(136, 'nb', 'back', false, outline)}
-          <path d="M79 110C91 102 106 108 113 116L115 132C110 144 94 146 89 139C83 131 79 121 79 110Z" {...paint(outline, coat.base)} />
+          {leg(94, 'nf', 'front', false, outline)}
+          {leg(129, 'nb', 'back', false, outline)}
           <path d={torso} {...paint(outline, url('coat'))} />
         </g>)}
-        {tabby && <g className="walk-tail">
-          <path d={tailBase} stroke={coat.marks} strokeWidth="11.5" strokeDasharray="4 6" />
-          <g className="walk-tail-tip"><path d={tailTip} stroke={tuft} strokeWidth="11.5" strokeLinecap="round" opacity=".87" /></g>
-        </g>}
-        {coatName === 'calico' && <g>
-          <path d="M116 111C124 109 132 111 135 116C129 121 119 121 113 117C112 114 113 112 116 111Z" fill={coat.patchA} />
-          <path d="M140 112C148 114 153 120 153 128C147 128 141 124 138 118Z" fill={coat.patchB} />
-        </g>}
-        {/* A cream chest that fades along the belly, like the seated cat's front. */}
-        <path d="M86 121C95 119 108 118 110 129C111 133 110 137 108 141C116 143 126 143 136 141C134 144 133 145 130 145H112C96 145 90 141 86 121Z" fill={url('belly')} />
-        {coatName === 'tuxedo' && <path d="M96 128C96 138 102 144 110 145C113 137 112 124 105 117C100 119 96 123 96 128Z" fill={coat.belly} />}
-        {tabby && <path d="M118 111C119 116 118 120 116 123M128 111C129 116 128 120 126 123M138 113C139 117 138 121 136 124" stroke={coat.marks} strokeWidth="2.4" strokeLinecap="round" />}
-        {/* Form shading, the head's shadow on the shoulders, a sheen along the back, and a
-            soft shadow over the haunch that gives the back leg a thigh. */}
-        <path d={torso} fill={url('torso-form')} />
-        <path d={torso} fill={url('neck')} />
-        <path d="M113 113.6C122 111.8 134 111.8 143 114.6" stroke="#fff" strokeOpacity=".22" strokeWidth="2.2" strokeLinecap="round" />
-        <path d="M140 120C148 120 152 128 150 137C148 142 143 144 138 144C143 137 144 127 140 120Z" fill={coat.shade} fillOpacity=".3" />
+        {/* Lay the fur over the continuous back and chest. The same clipping
+            edge keeps the markings inside the silhouette throughout a stride. */}
+        <g clipPath={url('torso-clip')}>
+          {coatName === 'calico' && <>
+            <path d="M107 96H137C135 101 140 110 131 116C119 124 106 113 107 96Z" fill={coat.patchA} />
+            <path d="M149 108C135 111 133 119 138 127Q142 136 155 137V112Z" fill={coat.patchB} />
+          </>}
+          {tabby && <path d="M111 101Q119 110 117 120Q123 114 120 102ZM124 101Q131 110 128 119Q136 112 132 101ZM137 103Q143 111 141 118Q147 114 145 106Z" fill={coat.marks} />}
+          <path d="M72 110Q103 111 102 125C101 131 99 135 95 137L97 134Q93 137 90 137C100 143 118 140 134 143L134 148H72Z" fill={url('belly')} />
+          <path d={torso} fill={url('torso-form')} />
+          <path d={torso} fill={url('neck')} />
+          {/* Shoulder and thigh contours follow the two near legs. */}
+          <path d="M103 126Q110 131 104 140M135 122C125 124 121 135 127 141" stroke={contour} strokeOpacity=".33" strokeWidth="1.55" strokeLinecap="round" />
+          <path d="M117 108Q136 103 143 114" stroke="#fff" strokeOpacity=".28" strokeWidth="2.4" strokeLinecap="round" />
+          <path d="M139 118C151 129 143 142 135 146Q157 144 155 122Z" fill={contour} fillOpacity=".15" />
+        </g>
       </g></g>}
 
-      {/* Head and collar lean forward a touch while walking. */}
-      <g className="cat-front">
+      {/* Leave room for the chest above the paws. Keep this lift in sync
+          with zoneAt in petTouch.ts. The collar follows the head in flight. */}
+      <g className="cat-front"><g transform="translate(0 -7)">
       {/* The head turns toward the cursor (outer group) and acts out habits (inner group).
           Ears sit behind it; each is wrapped so CSS can rotate it without overriding
           the mirror transform. */}
@@ -343,12 +366,13 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
       <g className="cat-emote cat-emote-sweat"><path d="M133 68C135.6 71.6 137.4 74.4 137.4 76.6A4.4 4.4 0 0 1 128.6 76.6C128.6 74.4 130.4 71.6 133 68Z" fill="#9AD8F5" stroke="#4A9CC9" strokeWidth=".9" /><ellipse cx="131.4" cy="76" rx="1" ry="1.6" fill="#fff" fillOpacity=".8" /></g>
       <g className="cat-emote cat-emote-puff" fill="#fff" fillOpacity=".92" stroke="#1D1720" strokeOpacity=".14" strokeWidth=".8"><circle cx="54" cy="123" r="3.6" /><circle cx="49.4" cy="121" r="2.6" /><circle cx="58.4" cy="120.4" r="2.2" /></g>
       </>}
-      </g></g>
+      </g>
 
       {/* A fluffy ruff spills over the chin; a collar or bandana covers it. It belongs to
           the seated chest, so it fades out with the seated body. */}
-      <g className="cat-ruff"><path d="M74 125.6C80 127.8 85 128.4 90 128.4C95 128.4 100 127.8 106 125.6L104 128.6Q102.6 130.6 101 132.2Q99.6 131.6 97.4 130.4Q95.6 131.8 94.6 134.2Q93 133.4 90.6 131.4Q88.6 132.4 87.6 134.8Q85.8 133.6 83.2 130.4Q81.4 130.8 80.4 132.6Q78.4 131.4 76 128.6Z" fill={url('ruff')} />
-      <path d="M76 128.6Q78.4 131.4 80.4 132.6Q81.4 130.8 83.2 130.4Q85.8 133.6 87.6 134.8Q88.6 132.4 90.6 131.4Q93 133.4 94.6 134.2Q95.6 131.8 97.4 130.4Q99.6 131.6 101 132.2Q102.6 130.6 104 128.6" stroke={coat.outline} strokeOpacity=".4" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></g>
+      <g className="cat-ruff">
+        <path d="M72 124Q90 130 108 124Q107 131 101 134L101 131Q97 136 90 138Q83 136 79 131L79 134Q73 131 72 124Z" fill={url('ruff')} />
+      </g>
 
       {look.accessory === 'bell' && <g className="cat-neckwear">
         <path d="M67 121Q90 133 113 121" stroke={coat.outline} strokeOpacity=".7" strokeWidth="7" strokeLinecap="round" />
@@ -367,13 +391,19 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
         <path d="M78 133Q84 141 90 144Q96 141 102 133" stroke="#FFF7D9" strokeWidth="1.1" strokeDasharray="2 3" opacity=".85" />
         <path d={star(90, 136, 4.6)} fill="#FFF7D9" />
       </g>}
-      </g>
+      </g></g></g>
       {alive && <>
-      {/* A copy of the right paw that comes up to the face to groom, to wave, or to hide a
-          bashful smile. */}
+      {/* Rotate the whole foreleg from the shoulder. The pads only show
+          when the kitten turns its paw outwards to wave. */}
       <g className="cat-groom-paw">
-        <path d="M93 156C93 151 97 149 102 149C107 149 110 151 110 156C110 161 107 163 102 163C97 163 93 161 93 156Z" fill={url('paw')} {...line} />
-        <path d="M99 151V154M105 151V154" stroke={coat.outline} strokeWidth="1.2" strokeLinecap="round" strokeOpacity=".55" />
+        <path d="M98 134Q104 123 113 133C116 141 114 148 111 154L96 154Q94 144 98 134Z" fill={url('body')} />
+        <path d="M98 134Q94 144 96 154M113 133Q117 144 111 154" stroke={legEdge} strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M96 151C92 153 92 161 98 163Q103 165 108 163C115 162 116 153 111 151C108 148 99 148 96 151Z" fill={url('paw')} stroke={legEdge} strokeWidth="1.8" />
+        <path d="M100 163Q99 161 101 159M107 163Q108 161 106 159" stroke={coat.outline} strokeWidth="1.3" strokeLinecap="round" strokeOpacity=".65" />
+        <g className="cat-pads" fill="#F5929F">
+          <path d="M99 154C99 151 107 151 107 154C107 157 104 158 103 158C102 158 99 157 99 154Z" />
+          <circle cx="97.7" cy="157.8" r="1.5" /><circle cx="103" cy="160.3" r="1.65" /><circle cx="108.3" cy="157.8" r="1.5" />
+        </g>
       </g>
       </>}
     </g>
