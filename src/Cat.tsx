@@ -61,7 +61,7 @@ export default function Cat({ id, look, pose = 'sit', alive = true }: { id: stri
 
   // A walking leg is jointed: the upper leg turns at the hip (x, 131), the lower leg at
   // the knee and the paw at the ankle, so a step can plant, push, fold and reach.
-  // Each joint sits at its group's origin; CSS animates the three groups (styles.css).
+  // Each joint sits at its group's origin; petKinematics.ts drives all three groups.
   // Legs are drawn in two layers, outline underneath and fill on top (see `paint`), so
   // the joints, and the near legs' tops, merge into one silhouette without seams.
   const leg = (x: number, id: 'nf' | 'nb' | 'ff' | 'fb', end: 'front' | 'back', far: boolean, outline: boolean) => {

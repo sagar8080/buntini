@@ -652,13 +652,21 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 @keyframes yarn-strand { 0%, 20%, 100% { transform: none; } 38%, 50% { transform: scaleX(calc(1 + var(--toy-roll, 1) * .4)) skewY(-6deg); } 66%, 72% { transform: scaleX(calc(1 + var(--toy-roll, 1) * .7)) skewY(-10deg); } }
 @keyframes cat-bat-head { 0%, 100% { transform: none; } 20%, 80% { transform: rotate(-6deg) translateY(1.5px); } }
 /* Pounce: a crouch, a little hop, the paw lands on the ball and it squashes, then pops away. */
-.pet.pet--act-pounce .pet-body { animation: cat-pounce-body 1.7s ease-in-out; }
+.pet.pet--act-pounce .pet-body { animation: cat-pounce-body 1.7s ease-in-out; transform-origin: 90px 164px; }
 .pet.pet--act-pounce .cat-paw-left { animation: cat-pounce-paw 1.7s ease-in-out; }
 .pet.pet--act-pounce .cat-yarn-ball { animation: yarn-squash 1.7s ease-in-out; }
 .pet.pet--act-pounce .cat-yarn-shadow { animation: yarn-squash-shadow 1.7s ease-in-out; }
 .pet.pet--act-pounce .cat-yarn-strand { animation: yarn-twitch 1.7s ease-in-out; }
 .pet.pet--act-pounce .cat-head { animation: cat-pounce-head 1.7s ease-in-out; }
-@keyframes cat-pounce-body { 0%, 100% { transform: none; } 22% { transform: translateY(3px) scale(1.02, .95); } 38% { transform: translate(-3px, calc(var(--toy-lift, 1) * -6px)); } 50% { transform: translate(-4px, 1px) scale(1.02, .97); } 70% { transform: translateX(-2px); } }
+@keyframes cat-pounce-body {
+  0%, 100% { transform: none; }
+  23% { transform: scale(1.04, .9); }
+  29% { transform: scale(.98, 1.02); animation-timing-function: cubic-bezier(.33, .67, .67, 1); }
+  38% { transform: translate(-3px, calc(var(--toy-lift, 1) * -9px)) scale(.97, 1.04); animation-timing-function: cubic-bezier(.33, 0, .67, .33); }
+  47% { transform: translateX(-5px); }
+  52% { transform: translateX(-5px) scale(1.05, .9); }
+  64% { transform: translateX(-4px) scale(.99, 1.01); }
+}
 @keyframes cat-pounce-paw { 0%, 30%, 100% { transform: none; } 40% { transform: translate(-8px, calc(var(--toy-lift, 1) * -9px)) rotate(-24deg); } 50%, 64% { transform: translate(-17px, -4px) rotate(-10deg); } 78% { transform: translate(-6px, 0); } }
 @keyframes yarn-squash { 0%, 46%, 100% { transform: none; } 52%, 62% { transform: translateY(2px) scale(1.18, .78); } 76% { transform: translateX(calc(var(--toy-roll, 1) * -9px)) rotate(calc(var(--toy-roll, 1) * -120deg)); } 88% { transform: translateX(calc(var(--toy-roll, 1) * -4px)) rotate(calc(var(--toy-roll, 1) * -60deg)); } }
 @keyframes yarn-squash-shadow { 0%, 46%, 100% { transform: none; } 52%, 62% { transform: scaleX(1.2); } 76% { transform: translateX(calc(var(--toy-roll, 1) * -8px)); } }
@@ -794,19 +802,19 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .service-actions { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
 /* Out and about: travelling, landing, napping, quiet mode and nudges (usePetWorld.ts). */
 .pet--facing-right:not(.pet--cat) svg { transform: scaleX(-1); }
-.pet.pet--walking .pet-body { animation: pet-trot .44s ease-in-out infinite; }
+.pet.pet--walking:not(.pet--cat) .pet-body { animation: pet-trot .44s ease-in-out infinite; }
 .pet.pet--walking .pet-shadow { animation: pet-trot-shadow .44s ease-in-out infinite; }
 .pet.pet--walking .cat-paw-left { animation: cat-step .44s ease-in-out infinite; }
 .pet.pet--walking .cat-paw-right { animation: cat-step .44s ease-in-out .22s infinite; }
 .pet.pet--walking .cat-tail { animation: cat-tail-playful .88s ease-in-out infinite; }
 .pet.pet--walking .cat-ear-left, .pet.pet--walking .cat-ear-right { animation: none; transform: rotate(0); }
-.pet.pet--jumping .pet-body { animation: pet-leap .7s ease-out; }
+.pet.pet--jumping:not(.pet--cat) .pet-body { animation: pet-leap .7s ease-out; }
 .pet.pet--jumping .cat-pupil, .pet.pet--falling .cat-pupil { transform: scale(1.18); }
-.pet.pet--falling .pet-body { animation: none; transform: scale(.95, 1.07); }
+.pet.pet--falling:not(.pet--cat) .pet-body { animation: none; transform: scale(.95, 1.07); }
 .pet.pet--falling .cat-ear-left { transform: rotate(-14deg); }
 .pet.pet--falling .cat-ear-right { transform: rotate(14deg); }
 .pet.pet--jumping .pet-shadow, .pet.pet--falling .pet-shadow { opacity: 0; }
-.pet.pet--landing .pet-body { animation: pet-land .38s ease-out; }
+.pet.pet--landing:not(.pet--cat) .pet-body { animation: pet-land .38s ease-out; }
 .pet--asleep .pet-eyes { display: none; }
 .pet--asleep .cat-eyes-closed, .pet--asleep .cat-zzz { display: block; }
 .pet--asleep .pet-body { animation-duration: 7s; }
@@ -878,7 +886,7 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .cat { --turn: -1; }
 .pet--facing-right .cat { --turn: 1; }
 .pet--facing-right .cat-travel { transform-origin: 90px 0; transform: scaleX(-1); }
-.cat-sit, .cat-walkbody, .cat-front, .cat-ruff, .cat-sit-shadow, .cat-walk-shadow { transition: opacity .18s ease, transform .24s ease; }
+.cat-sit, .cat-front, .cat-ruff, .cat-sit-shadow, .cat-walk-shadow { transition: opacity .18s ease, transform .24s ease; }
 .cat-sit { transform-origin: 90px 160px; }
 .cat-walkbody, .cat-walk-shadow { opacity: 0; }
 .cat--walk .cat-sit, .cat--leap .cat-sit, .cat--walk .cat-sit-shadow, .cat--leap .cat-sit-shadow { opacity: 0; transform: scale(.94, .84); }
@@ -896,69 +904,18 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .pet:not(.pet--facing-right) :is(.cat--walk, .cat--leap) .cat-eye-left,
 .pet--facing-right :is(.cat--walk, .cat--leap) .cat-eye-right { transform: scaleX(.82); }
 :is(.cat--walk, .cat--leap) .cat-look { transform: translate(calc(1.6px * var(--turn)), .4px); }
-.cat--walk .cat-head-gaze, .cat--leap .cat-head-gaze { transform: none; }
+.cat--walk .cat-head-gaze, .cat--leap .cat-head-gaze { transform: none; transition: none; }
 .cat--walk .cat-groom-paw, .cat--leap .cat-groom-paw { display: none !important; }
-/* Walking: jointed legs in a cat's lateral gait (back-left, front-left, back-right,
-   front-right, a quarter-step apart). Each step plants the paw and slides it back at
-   ground speed for 60% of the cycle, then lifts, folds at the knee and reaches forward.
-   Joints sit at each group's local origin. */
+/* petKinematics.ts positions both layers of every leg around their local
+   joints. Keep the planted foot out of the idle and orb animations. */
 .walk-leg, .walk-shin, .walk-paw { transform-box: view-box; transform-origin: 0 0; }
-.leg-nb { --leg-delay: 0s; }
-.leg-nf { --leg-delay: calc(var(--stride, .4s) * -.25); }
-.leg-fb { --leg-delay: calc(var(--stride, .4s) * -.5); }
-.leg-ff { --leg-delay: calc(var(--stride, .4s) * -.75); }
-.cat--walk .walk-leg.front { animation: leg-front var(--stride, .4s) infinite var(--leg-delay); }
-.cat--walk .walk-leg.back { animation: leg-back var(--stride, .4s) infinite var(--leg-delay); }
-.cat--walk .walk-leg.front .walk-shin { animation: shin-front var(--stride, .4s) infinite var(--leg-delay); }
-.cat--walk .walk-leg.back .walk-shin { animation: shin-back var(--stride, .4s) infinite var(--leg-delay); }
-.cat--walk .walk-paw { animation: paw-step var(--stride, .4s) infinite var(--leg-delay); }
 .walk-tail { transform-origin: 150px 122px; }
 .walk-tail-tip { transform-origin: 166px 90px; }
-.cat--walk .walk-tail { animation: walk-tail calc(var(--stride, .4s) * 2) ease-in-out infinite; }
-/* The tip trails the base by a quarter swing, so the tail waves. */
-.cat--walk .walk-tail-tip { animation: walk-tail-tip calc(var(--stride, .4s) * 2) ease-in-out calc(var(--stride, .4s) * -1.5) infinite; }
-.cat--walk .cat-walkbody { animation: walk-roll calc(var(--stride, .4s) / 2) ease-in-out infinite; transform-origin: 124px 128px; }
-/* The head rides the body's bob a beat late and nods with each step. */
-.cat--walk .cat-head-gaze { animation: walk-nod calc(var(--stride, .4s) / 2) ease-in-out calc(var(--stride, .4s) * .08) infinite; }
-.cat--leap .walk-leg.front { transform: rotate(38deg); }
-.cat--leap .walk-leg.front .walk-shin { transform: rotate(-30deg); }
-.cat--leap .walk-leg.back { transform: rotate(-42deg); }
-.cat--leap .walk-leg.back .walk-shin { transform: rotate(28deg); }
-.cat--leap .cat-walkbody { transform: rotate(-6deg); transform-origin: 124px 128px; }
-.pet.pet--walking.pet--cat .pet-body { animation: walk-bob calc(var(--stride, .4s) / 2) ease-in-out infinite; }
-.pet.pet--walking.pet--cat .pet-shadow { animation: none; }
-@keyframes leg-front {
-  0% { transform: rotate(21deg); animation-timing-function: linear; }
-  60% { transform: rotate(-19deg); animation-timing-function: cubic-bezier(.35, 0, .25, 1); }
-  100% { transform: rotate(21deg); }
-}
-@keyframes leg-back {
-  0% { transform: rotate(17deg); animation-timing-function: linear; }
-  60% { transform: rotate(-24deg); animation-timing-function: cubic-bezier(.35, 0, .25, 1); }
-  100% { transform: rotate(17deg); }
-}
-@keyframes shin-front {
-  0%, 56% { transform: rotate(0deg); animation-timing-function: cubic-bezier(.4, 0, .6, 1); }
-  78% { transform: rotate(-58deg); animation-timing-function: cubic-bezier(.3, 0, .2, 1); }
-  95%, 100% { transform: rotate(0deg); }
-}
-@keyframes shin-back {
-  0% { transform: rotate(-10deg); animation-timing-function: linear; }
-  56% { transform: rotate(12deg); animation-timing-function: cubic-bezier(.4, 0, .6, 1); }
-  78% { transform: rotate(-34deg); animation-timing-function: cubic-bezier(.3, 0, .2, 1); }
-  100% { transform: rotate(-10deg); }
-}
-@keyframes paw-step {
-  0%, 52% { transform: rotate(0deg); }
-  62% { transform: rotate(18deg); }
-  80% { transform: rotate(-26deg); }
-  94%, 100% { transform: rotate(0deg); }
-}
-@keyframes walk-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.4px); } }
-@keyframes walk-roll { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-.8deg) scale(1.008, .985); } }
-@keyframes walk-nod { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(.8px) rotate(-1.8deg); } }
-@keyframes walk-tail { 0%, 100% { transform: rotate(-7deg); } 50% { transform: rotate(9deg); } }
-@keyframes walk-tail-tip { 0%, 100% { transform: rotate(-14deg); } 50% { transform: rotate(16deg); } }
+.cat-walkbody { transform-origin: 124px 128px; transition: opacity .13s ease; }
+.pet.pet--cat :is(.cat--walk, .cat--leap) :is(.pet-body, .pet-shadow) { animation: none; transform: none; }
+.cat--leap .cat-sit, .cat--leap .cat-walkbody, .cat--leap .pet-shadow { transition: none; }
+.pet.pet--cat.pet--dashing .cat-ear-left { transform: rotate(-26deg) translateY(4px); transition: transform .2s; }
+.pet.pet--cat.pet--dashing .cat-ear-right { transform: rotate(26deg) translateY(4px); transition: transform .2s; }
 /* Search budget meters (SearchBudget.tsx). */
 .search-budget { margin-top: 12px; }
 .usage-meter { margin-bottom: 10px; }
@@ -1252,12 +1209,13 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .bubble-meta > span { opacity: 0; transition: opacity .15s; }
 .turn:hover .bubble-meta > span { opacity: .8; }
 /* Playfulness (petLife.ts): hunting the pointer, making biscuits, loafing, mischief, zoomies. */
-.pet.pet--act-stalk .pet-body { animation: cat-stalk 1.5s ease-in-out; transform-origin: 90px 160px; }
+.pet.pet--act-stalk .pet-body { animation: cat-stalk 1.5s ease-in-out; transform-origin: 90px 164px; }
 .pet.pet--act-stalk .cat-pupil, .pet.pet--act-hunt .cat-pupil { transform: scale(1.32); }
 .pet.pet--act-stalk .cat-ear-left { transform: rotate(6deg); }
 .pet.pet--act-stalk .cat-ear-right { transform: rotate(-6deg); }
 .pet.pet--act-stalk .cat-tail { animation: cat-tail-twitch .38s ease-in-out infinite; }
-.pet.pet--act-hunt { animation: cat-hunt .9s cubic-bezier(.3, 0, .2, 1); }
+.pet.pet--act-hunt .pet-body { transform-origin: 90px 164px; animation: cat-hunt .9s ease-in-out; }
+.pet.pet--act-hunt .cat-sit-shadow { animation: hunt-shadow .9s linear; }
 .pet.pet--act-hunt .cat-paw-left, .pet.pet--act-hunt .cat-paw-right { animation: cat-hunt-paws .9s ease-out; }
 .pet.pet--act-knead .cat-paw-left { animation: cat-knead .55s ease-in-out infinite; }
 .pet.pet--act-knead .cat-paw-right { animation: cat-knead .55s ease-in-out .27s infinite; }
@@ -1272,11 +1230,30 @@ html.is-desktop, .is-desktop body, .is-desktop #root { width: 100%; height: 100%
 .pet.pet--act-mischief .cat-yarn-strand { animation: yarn-strand 2.8s ease-in-out; }
 .pet.pet--act-mischief .cat-look { animation: cat-innocent 2.8s ease-in-out; }
 .pet.pet--act-mischief .cat-head { animation: cat-mischief-head 2.8s ease-in-out; }
-.pet--dashing .cat-ear-left { transform: rotate(-26deg) translateY(4px); transition: transform .2s; }
-.pet--dashing .cat-ear-right { transform: rotate(26deg) translateY(4px); transition: transform .2s; }
-@keyframes cat-stalk { 0% { transform: none; } 25%, 70% { transform: translateY(6px) scale(1.05, .88); } 76%, 84%, 92% { transform: translateY(6px) scale(1.05, .88) rotate(-2.5deg); } 80%, 88%, 96% { transform: translateY(6px) scale(1.05, .88) rotate(2.5deg); } 100% { transform: translateY(6px) scale(1.05, .88); } }
-@keyframes cat-hunt { 0% { transform: translateY(4px) scale(1.04, .9); } 45% { transform: translate(calc(var(--hunt-dir, 1) * 14px), -16px) scale(.96, 1.06); } 70% { transform: translate(calc(var(--hunt-dir, 1) * 20px), 2px) scale(1.06, .92); } 100% { transform: none; } }
-@keyframes cat-hunt-paws { 30%, 55% { transform: translateY(-6px) rotate(-14deg); } 70% { transform: translateY(1px); } }
+@keyframes cat-stalk {
+  0% { transform: none; }
+  25%, 70%, 100% { transform: scale(1.05, .88); }
+  76%, 84%, 92% { transform: scale(1.05, .88) rotate(-2deg); }
+  80%, 88%, 96% { transform: scale(1.05, .88) rotate(2deg); }
+}
+/* The pointer pounce stays inside the SVG. The shadow tracks horizontal
+   travel while the body rises and falls about the paw line. */
+@keyframes cat-hunt {
+  0% { transform: scale(1.05, .88); }
+  12% { transform: scale(.98, 1.03); animation-timing-function: cubic-bezier(.33, .67, .67, 1); }
+  34% { transform: translate(calc(var(--hunt-dir, 1) * 12px), -19px) scale(.97, 1.04); animation-timing-function: cubic-bezier(.33, 0, .67, .33); }
+  56% { transform: translateX(calc(var(--hunt-dir, 1) * 24px)); }
+  65% { transform: translateX(calc(var(--hunt-dir, 1) * 24px)) scale(1.08, .85); }
+  81% { transform: translateX(calc(var(--hunt-dir, 1) * 14px)) scale(.98, 1.03); }
+  100% { transform: none; }
+}
+@keyframes hunt-shadow {
+  0%, 12%, 100% { transform: none; }
+  34% { transform: translateX(calc(var(--hunt-dir, 1) * 12px)) scaleX(.72); opacity: .45; }
+  56%, 65% { transform: translateX(calc(var(--hunt-dir, 1) * 24px)); }
+  81% { transform: translateX(calc(var(--hunt-dir, 1) * 14px)); }
+}
+@keyframes cat-hunt-paws { 27%, 40% { transform: translateY(-6px) rotate(-14deg); } 56% { transform: none; } }
 @keyframes cat-tail-twitch { 50% { transform: rotate(3deg); } }
 @keyframes cat-loaf { 0%, 100% { transform: none; } 12%, 88% { transform: translateY(3px) scale(1.04, .95); } }
 @keyframes cat-innocent { 0%, 55% { transform: translate(-2.4px, 1.8px); } 65%, 100% { transform: none; } }
