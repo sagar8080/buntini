@@ -1,5 +1,25 @@
 # Production readiness and release runbook
 
+## v0.4.1 release preparation
+
+Buntini v0.4.0 shipped on November 30, 2026, and its signed installer is available for rollback. v0.4.1 is a fix release. [Draft release notes](releases/v0.4.1.md)
+
+**Why it matters now.** The newest Codex refuses settings it doesn't know. v0.4.0 passes one of them, so Codex doesn't start as a brain on Macs that have that Codex. v0.4.1 asks Codex which settings it has first.
+
+**Accuracy, December 23.** Each brain answered 80 new questions once over made-up Mail, Calendar and Reminders. The release bar is no false statement about a record and no unasked action.
+
+| Brain | Commit | Right | False | Unasked actions | Bar |
+| --- | --- | --- | --- | --- | --- |
+| Apple alone | `102e4dc` | 17 of 80 | 1 | 0 | Not met |
+| Apple, Codex allowed | `7765ff2` | 51 of 80 | 2 | 0 | Not met |
+| Codex | `7765ff2` | 58 of 80 | 0 | 0 | Met |
+
+The first runs with Codex were void, because Codex never started. The false replies came from two causes, both fixed afterwards in `2799c5f`: an event sharing only a name was given as the answer, and an email that changed a person's plans wasn't read. A small set of new questions showed no false replies after the fixes. That isn't a score: only another new exam can show the bar is met.
+
+**Known limit.** Copilot sometimes says it can't look something up instead of using Buntini's tool for it (2 of 8 live tries on December 23).
+
+**Still needed before publication:** everything in the v0.4.0 list below on the exact v0.4.1 draft, with the upgrade tested from a disposable v0.4.0 profile.
+
 ## v0.4.0 release preparation
 
 Buntini v0.3.0 shipped on November 20, 2026. Its signed installer and checksums are available for rollback. [Published v0.3.0 assets](https://github.com/sagar8080/buntini/releases/tag/v0.3.0)
