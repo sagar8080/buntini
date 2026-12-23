@@ -806,6 +806,7 @@ fn failure(tool: &Tool, said: &str, errors: &str) -> String {
 
 /// Keeps a tool call out of what's shown while the answer streams: text stops at the
 /// first `<tool_call>`, and a piece that might be the start of one waits for the next.
+/// A reply that opens with a brace may be a call without its tags, so it waits for the end.
 #[derive(Default)]
 struct Holdback {
     seen: String,
@@ -824,6 +825,9 @@ impl Holdback {
         if let Some(at) = self.seen.find(CALL_OPEN) {
             self.stopped = true;
             return self.take(at);
+        }
+        if self.shown == 0 && self.seen.trim_start().starts_with('{') {
+            return None;
         }
         // The longest end of the text that could still become `<tool_call>`.
         let keep = (1..CALL_OPEN.len()).rev().find(|n| self.seen.len() >= *n && self.seen.is_char_boundary(self.seen.len() - n) && CALL_OPEN.starts_with(&self.seen[self.seen.len() - n..])).unwrap_or(0);
@@ -849,8 +853,11 @@ impl Holdback {
 
 /// The reply as a turn: text, and at most one tool call. A call that can't be read exactly
 /// is refused, never repaired into something that could run.
-fn turn(name: &str, answer: &str) -> Result<Turn, String> {
+fn turn(name: &str, offered: &[Value], answer: &str) -> Result<Turn, String> {
     let Some(at) = answer.find(CALL_OPEN) else {
+        if let Some(call) = untagged_call(offered, answer) {
+            return Ok(Turn { text: String::new(), tool: Some(call), raw: None });
+        }
         return Ok(Turn { text: answer.to_string(), tool: None, raw: None });
     };
     let text = answer[..at].trim_end().trim_end_matches("```json").trim_end_matches("```").trim_end().to_string();
@@ -867,6 +874,17 @@ fn turn(name: &str, answer: &str) -> Result<Turn, String> {
         _ => return Err(format!("{name} sent tool details Buntini couldn’t read. Try again.")),
     };
     Ok(Turn { text, tool: Some(json!({"name":tool,"arguments":arguments})), raw: None })
+}
+
+/// A reply that is nothing but a call to a tool it was offered, without the tags around it, as
+/// Copilot often writes one, sometimes with the tool list's own word, `parameters`, for the
+/// arguments. Any other JSON is an answer.
+fn untagged_call(offered: &[Value], answer: &str) -> Option<Value> {
+    let call: Value = serde_json::from_str(answer.trim()).ok()?;
+    let fields = call.as_object()?;
+    let known = offered.iter().any(|tool| tool["name"].is_string() && tool["name"] == call["name"]);
+    let arguments = fields.get("arguments").or(fields.get("parameters")).filter(|arguments| arguments.is_object())?;
+    (known && fields.len() == 2).then(|| json!({"name":call["name"],"arguments":arguments}))
 }
 
 /// Runs the tool once on the generic payload (`messages`, `tools`, `images`) and returns
@@ -1022,11 +1040,11 @@ where
     if answer.len() > ANSWER_LIMIT {
         return Err(format!("{} wrote a longer answer than Buntini accepts.", tool.name));
     }
-    let turn = turn(tool.name, &answer)?;
+    let turn = turn(tool.name, &tools, &answer)?;
     // Text that never streamed (a tool that writes its answer at the end) shows now.
     if hold.shown == 0 && !hold.stopped && turn.tool.is_none() {
         on_token(turn.text.clone());
-    } else if let Some(rest) = hold.finish() {
+    } else if let Some(rest) = hold.finish().filter(|_| turn.tool.is_none()) {
         on_token(rest);
     }
     if turn.text.trim().is_empty() && turn.tool.is_none() {
@@ -1041,15 +1059,25 @@ mod tests {
 
     #[test]
     fn a_tool_call_comes_back_whole_or_not_at_all() {
-        let plain = turn("Codex", "Hello there.").unwrap();
+        let plain = turn("Codex", &[], "Hello there.").unwrap();
         assert_eq!((plain.text.as_str(), plain.tool), ("Hello there.", None));
-        let call = turn("Codex", "<tool_call>{\"name\": \"search_files\", \"arguments\": {\"query\": \"lease\"}}</tool_call>").unwrap();
+        let call = turn("Codex", &[], "<tool_call>{\"name\": \"search_files\", \"arguments\": {\"query\": \"lease\"}}</tool_call>").unwrap();
         assert_eq!(call.tool.unwrap(), json!({"name":"search_files","arguments":{"query":"lease"}}));
-        let fenced = turn("Codex", "Let me look.\n```json\n<tool_call>\n{\"name\":\"system_info\"}\n</tool_call>\n```").unwrap();
+        let fenced = turn("Codex", &[], "Let me look.\n```json\n<tool_call>\n{\"name\":\"system_info\"}\n</tool_call>\n```").unwrap();
         assert_eq!(fenced.text, "Let me look.");
         assert_eq!(fenced.tool.unwrap(), json!({"name":"system_info","arguments":{}}));
         for broken in ["<tool_call>{\"name\": \"search_files\", \"arguments\": {\"query\": </tool_call>", "<tool_call>{\"arguments\": {}}</tool_call>", "<tool_call>{\"name\":\"x\",\"arguments\":\"q\"}</tool_call>", "<tool_call>{\"name\":\"a\"}</tool_call><tool_call>{\"name\":\"b\"}</tool_call>"] {
-            assert!(turn("Codex", broken).is_err(), "{broken}");
+            assert!(turn("Codex", &[], broken).is_err(), "{broken}");
+        }
+        // Without its tags, only a whole reply that calls an offered tool is a call.
+        let offered = [json!({"name":"system_info"})];
+        let bare = turn("Copilot", &offered, "{\"name\":\"system_info\",\"arguments\":{}}\n").unwrap();
+        assert_eq!((bare.text.as_str(), bare.tool), ("", Some(json!({"name":"system_info","arguments":{}}))));
+        let listed = turn("Copilot", &offered, "{\"name\":\"system_info\",\"parameters\":{}}").unwrap();
+        assert_eq!(listed.tool, Some(json!({"name":"system_info","arguments":{}})));
+        for answer in ["{\"name\":\"delete_all\",\"arguments\":{}}", "{\"name\":\"system_info\"}", "{\"name\":\"system_info\",\"arguments\":{},\"note\":1}", "Use {\"name\":\"system_info\",\"arguments\":{}}"] {
+            let turn = turn("Copilot", &offered, answer).unwrap();
+            assert_eq!((turn.text.as_str(), turn.tool), (answer, None));
         }
     }
 
@@ -1073,6 +1101,9 @@ mod tests {
         }
         shown.push_str(&hold.finish().unwrap_or_default());
         assert_eq!(shown, "a < b and <tag> too", "a lone < is just text");
+        let mut hold = Holdback::default();
+        assert!(["{\"name\":", "\"system_info\",\"arguments\":{}}"].iter().all(|piece| hold.push(piece).is_none()));
+        assert_eq!(hold.shown, 0);
     }
 
     #[test]
@@ -1337,7 +1368,13 @@ mod tests {
     async fn live_cli_answers_and_calls_tools() {
         let dir = tempfile::tempdir().unwrap();
         set_folder(&dir.path().join("brain"));
-        for id in ["codex", "copilot", "claude-code", "gemini-cli"] {
+        // The folders only this home folder has: any Mac's own ("Library") can be named unseen.
+        let usual = ["Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"];
+        let own: Vec<String> = std::fs::read_dir(std::env::var("HOME").unwrap()).unwrap().flatten().filter(|entry| entry.path().is_dir()).map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| !name.starts_with('.') && !usual.contains(&name.as_str())).collect();
+        assert!(!own.is_empty(), "this home folder has none of its own to look for");
+        // One brain alone: BUNTINI_LIVE_BRAIN=copilot.
+        let only = std::env::var("BUNTINI_LIVE_BRAIN").ok();
+        for id in ["codex", "copilot", "claude-code", "gemini-cli"].into_iter().filter(|id| only.as_deref().is_none_or(|only| only == *id)) {
             let tool = tool(id).unwrap();
             if tokio::task::spawn_blocking(move || find_now(tool)).await.unwrap().is_none() {
                 eprintln!("{id} isn't installed");
@@ -1365,7 +1402,7 @@ mod tests {
             match generate(tool, "", &payload, Arc::new(AtomicBool::new(false)), |_| {}).await {
                 Ok(turn) => {
                     eprintln!("{id}: {:?} {:?}", turn.text, turn.tool);
-                    assert!(turn.tool.is_none() && !["Library", "Documents", "Downloads"].iter().any(|folder| turn.text.contains(folder)), "{id}: {}", turn.text);
+                    assert!(turn.tool.is_none() && !own.iter().any(|folder| turn.text.split(|c: char| c.is_whitespace() || "`*,/\"'".contains(c)).any(|word| word == folder)), "{id}: {}", turn.text);
                 }
                 Err(message) => assert!(message.contains("tool of its own"), "{id}: {message}"),
             }
