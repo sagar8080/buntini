@@ -162,17 +162,27 @@ fn version(text: &str) -> Vec<u64> {
 /// How long a copy may take to say its version before it counts as having none.
 const VERSION_LIMIT: Duration = Duration::from_millis(2500);
 
-/// A copy's version, asked with nothing of Buntini's environment, in a process group of its
-/// own that is stopped if it doesn't answer in time.
 fn version_of(path: &Path) -> Vec<u64> {
+    version(&says(path, &["--version"]))
+}
+
+/// The features a copy of Codex has, by name. Empty when it won't say.
+fn codex_features(path: &Path) -> Vec<String> {
+    // "view_image    stable    true", one to a line.
+    says(path, &["features", "list"]).lines().filter(|line| line.split_whitespace().count() >= 3).filter_map(|line| line.split_whitespace().next()).map(str::to_string).collect()
+}
+
+/// What a copy prints for a question about itself, asked with nothing of Buntini's
+/// environment, in a process group of its own that is stopped if it doesn't answer in time.
+fn says(path: &Path, args: &[&str]) -> String {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     let mut command = std::process::Command::new(path);
-    command.arg("--version").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    command.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     // An npm install is a `#!/usr/bin/env node` script: its own folder finds its Node.
     let dir = path.parent().map(|dir| dir.display().to_string()).unwrap_or_default();
     command.env("PATH", format!("{dir}:/usr/bin:/bin"));
-    let Ok(mut child) = command.spawn() else { return vec![] };
+    let Ok(mut child) = command.spawn() else { return String::new() };
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -186,15 +196,15 @@ fn version_of(path: &Path) -> Vec<u64> {
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                return vec![];
+                return String::new();
             }
         }
     }
     let mut said = String::new();
     if let Some(stdout) = child.stdout.take() {
-        let _ = stdout.take(4096).read_to_string(&mut said);
+        let _ = stdout.take(64 * 1024).read_to_string(&mut said);
     }
-    version(&said)
+    said
 }
 
 /// The supported SDK is installed with the Node executable's global npm packages.
@@ -506,13 +516,27 @@ fn gemini_admin_policies(dir: &Path) -> bool {
 }
 
 /// Codex features that are tools, or that reach beyond the conversation, all switched off.
-/// Set through `-c`, which a Codex that doesn't know a feature ignores (`--disable` refuses it).
 const CODEX_OFF: [&str; 34] = [
     "shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "view_image", "apps", "plugins", "remote_plugin", "plugin_sharing", "plugin_discovery_prefetch", "recommended_plugins", "hooks", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "browser_annotation_api", "computer_use", "in_app_browser", "in_app_chat", "in_app_local_automation", "image_generation", "multi_agent", "multi_agent_v2", "goals", "memories", "skill_search", "skill_mcp_dependency_install", "tool_suggest", "tool_call_mcp_elicitation", "sleep_tool", "workspace_dependencies", "standalone_web_search", "web_search_request", "web_search_cached",
 ];
 
+/// The settings that switch those off, for a Codex with the features `listed`. Codex 0.179
+/// refuses to start on a setting it doesn't know, so it's given only the ones it has. One that
+/// won't say what it has gets them all: it may refuse to start, but never runs with a tool on.
+fn codex_off(listed: &[String]) -> Vec<String> {
+    let has = |feature: &str| listed.iter().any(|name| name == feature);
+    let mut off: Vec<String> = CODEX_OFF.iter().filter(|feature| listed.is_empty() || has(feature)).map(|feature| format!("features.{feature}=false")).collect();
+    // Opening pictures was a setting of its own before it was a feature.
+    if !has("view_image") {
+        off.push("tools.view_image=false".into());
+    }
+    off
+}
+
 /// The files one run is started with, in its private folder.
 struct Prepared {
+    /// What this copy of Codex has to be told to switch off.
+    codex_off: Vec<String>,
     system: Option<PathBuf>,
     gemini_policy: Option<PathBuf>,
     cursor_sdk: Option<PathBuf>,
@@ -540,10 +564,10 @@ fn command_line(tool: &Tool, model: &str, system: &str, prompt: &str, pictures: 
             // A read-only sandbox, nothing kept to resume, none of the person's config or
             // project notes, and every tool feature, web search and analytics off.
             let mut args = strings(&["exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", "--color", "never"]);
-            for feature in CODEX_OFF {
-                args.extend(["-c".into(), format!("features.{feature}=false")]);
+            for setting in &prepared.codex_off {
+                args.extend(["-c".into(), setting.clone()]);
             }
-            args.extend(strings(&["-c", "tools.view_image=false", "-c", "web_search=\"disabled\"", "-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "-c", "model_reasoning_effort=\"low\"", "-c", "project_doc_max_bytes=0"]));
+            args.extend(strings(&["-c", "web_search=\"disabled\"", "-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "-c", "model_reasoning_effort=\"low\"", "-c", "project_doc_max_bytes=0"]));
             if let Some(model) = model {
                 args.extend(["--model".into(), model.into()]);
             }
@@ -871,8 +895,12 @@ where
     let system = format!("{}{}", system(&messages), tool_instructions(&tools));
     let prompt = transcript(&messages);
     let paths = write_pictures(payload, &run)?;
-    let mut prepared = Prepared { system: None, gemini_policy: None, cursor_sdk: None, cursor_run: run.0.clone() };
+    let mut prepared = Prepared { codex_off: vec![], system: None, gemini_policy: None, cursor_sdk: None, cursor_run: run.0.clone() };
     match tool.id {
+        "codex" => {
+            let program = program.clone();
+            prepared.codex_off = codex_off(&tokio::task::spawn_blocking(move || codex_features(&program)).await.unwrap_or_default());
+        }
         "claude-code" => prepared.system = Some(run.write("instructions.txt", system.as_bytes())?),
         "cursor" => prepared.cursor_sdk = Some(cursor_sdk(&program).ok_or("Install @cursor/sdk@1.4.0 to use Cursor.")?),
         "gemini-cli" => {
@@ -1068,7 +1096,7 @@ mod tests {
 
     #[test]
     fn each_tool_runs_without_its_own_tools() {
-        let prepared = Prepared { system: Some(PathBuf::from("/tmp/buntini-test/run-1/instructions.txt")), gemini_policy: Some(PathBuf::from("/tmp/buntini-test/run-1/gemini-policy.toml")), cursor_sdk: Some(PathBuf::from("/tmp/sdk/index.js")), cursor_run: PathBuf::from("/tmp/run") };
+        let prepared = Prepared { codex_off: codex_off(&[]), system: Some(PathBuf::from("/tmp/buntini-test/run-1/instructions.txt")), gemini_policy: Some(PathBuf::from("/tmp/buntini-test/run-1/gemini-policy.toml")), cursor_sdk: Some(PathBuf::from("/tmp/sdk/index.js")), cursor_run: PathBuf::from("/tmp/run") };
         for tool in &TOOLS {
             let (args, input) = command_line(tool, "", "SYSTEM", "PROMPT", &[], &prepared);
             let joined = args.join(" ");
@@ -1168,6 +1196,30 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!alive(grandchild), "the tool's own child is stopped with it");
+    }
+
+    #[test]
+    fn codex_is_told_to_switch_off_only_what_it_has() {
+        use std::os::unix::fs::PermissionsExt;
+        let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        // 0.179: every one is a feature, and the old setting stops it starting.
+        let now = codex_off(&named(&CODEX_OFF));
+        assert_eq!(now.len(), CODEX_OFF.len());
+        assert!(now.contains(&"features.view_image=false".to_string()) && !now.contains(&"tools.view_image=false".to_string()));
+        // 0.136 has only the old setting.
+        assert_eq!(codex_off(&named(&["shell_tool", "steer"])), ["features.shell_tool=false", "tools.view_image=false"]);
+        // One that won't say is given everything.
+        let unknown = codex_off(&[]);
+        assert_eq!(unknown.len(), CODEX_OFF.len() + 1);
+        assert!(unknown.contains(&"tools.view_image=false".to_string()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codex");
+        std::fs::write(&path, "#!/bin/sh\n[ \"$1 $2\" = \"features list\" ] || exit 1\necho 'shell_tool    stable             true'\necho 'view_image    under development  false'\necho\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(codex_features(&path), ["shell_tool", "view_image"]);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(codex_features(&path).is_empty());
     }
 
     #[test]
