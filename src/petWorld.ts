@@ -20,8 +20,8 @@ export interface Surface { y: number; minX: number; maxX: number; perch?: number
 /** `dash`: a burst of zoomies, three times the usual speed. */
 export interface Move { kind: 'walk' | 'jump' | 'fall'; x: number; y: number; perch?: number; dash?: boolean }
 
-/** Space between the window's bottom edge and the pet's paws. */
-export const footGap = (scale: number) => 16 * scale;
+/** Dock padding (14), SVG letterbox (2) and 16 units below the soles at y=164. */
+export const footGap = (scale: number) => 25 * scale;
 
 export function ground(world: World, scale: number): Surface {
   const { workArea: area, pet } = world;

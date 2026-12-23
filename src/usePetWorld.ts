@@ -7,9 +7,10 @@ import { zoomiesChance } from './petDay';
 import { approach, chooseMove, landing, nextRoamDelay, NudgeRules, speeds, walkAway, zoomies, type Move, type Nudge, type NudgeAction, type World } from './petWorld';
 import { actionDuration, type PetAction } from './petLife';
 import { desktopCat, lessMotion } from './usePetLife';
+import { preparation, settling, type Motion, type Travel } from './petKinematics';
 import type { PetMotion, PetState } from './types';
 
-type Moving = Move['kind'] | null;
+type MotionEvent = Motion & { id: number; phase: 'start' | 'end' | 'cancelled'; direction: number };
 /** A few moves under way (zoomies, walking off, coming over), and what the cat does once
     they're done. `next` works out each further step from where the cat is by then, up to
     `left` more; the plan is dropped if it's still going at `until` (Date.now()). */
@@ -29,10 +30,10 @@ export function usePetWorld({ enabled, roam, aware, nudges, motion, scale, expan
   /** The cat was let go over another app's window, which is now attached. */
   onWindow: (window: DroppedWindow) => void; onWindowError: (message: string) => void;
 }) {
-  const [moving, setMoving] = useState<Moving>(null);
-  const [speed, setSpeed] = useState(90);
+  const [travel, setTravel] = useState<Travel | null>(null);
+  const motionId = useRef<number | null>(null);
+  const request = useRef(0); // Invalidates pending get-up and crouch timers on interruption.
   const [facing, setFacing] = useState<-1 | 1>(-1);
-  const [landingNow, setLanding] = useState(false);
   const [asleep, setAsleep] = useState(false);
   // Being dragged across the screen: it dangles until the window stops moving.
   const [held, setHeld] = useState(false);
@@ -64,24 +65,28 @@ export function usePetWorld({ enabled, roam, aware, nudges, motion, scale, expan
     return sampled ?? world.current;
   }, []);
   const go = useCallback(async (move: Move | null) => {
-    if (!move || movingRef.current) return;
+    if (!move || movingRef.current || !live.current.roam || live.current.expanded) return;
+    const ticket = ++request.current;
     movingRef.current = true;
     perched.current = false;
     perchedOn.current = null;
     setAsk(null);
     pendingPerch.current = move.perch;
-    // Turn and get up first, then travel: the pose change plays before the window moves.
+    // Stand or gather on planted paws. The native start event begins the stride.
     const from = world.current?.pet.x;
     if (from !== undefined && Math.abs(move.x - from) > 1) setFacing(move.x > from ? 1 : -1);
     if (move.kind !== 'fall') {
-      setMoving(move.kind);
-      await new Promise(resolve => window.setTimeout(resolve, 220));
+      const seconds = preparation[move.kind];
+      setTravel({ stage: 'prepare', kind: move.kind, started: performance.now(), seconds });
+      await new Promise(resolve => window.setTimeout(resolve, seconds * 1000));
     }
-    if (!movingRef.current || live.current.expanded) { setMoving(null); movingRef.current = false; plan.current = null; return; }
+    if (ticket !== request.current || !movingRef.current || live.current.expanded || !live.current.roam) return;
     const speed = speeds[live.current.motion] * (move.dash ? 3 : 1);
-    setSpeed(speed);
     try { await command('pet_move', { x: move.x, y: move.y, kind: move.kind, speed }); }
-    catch { movingRef.current = false; setMoving(null); plan.current = null; }
+    catch {
+      if (ticket !== request.current) return;
+      movingRef.current = false; setTravel(null); pendingPerch.current = undefined; plan.current = null;
+    }
   }, []);
   // The next step of the plan, or once it's done, what the cat does then.
   const advance = useCallback(async () => {
@@ -134,18 +139,23 @@ export function usePetWorld({ enabled, roam, aware, nudges, motion, scale, expan
           }
         }
       }),
-      listen<{ phase: 'start' | 'end' | 'cancelled'; kind: Move['kind']; direction: number }>('pet-motion', event => {
-        const { phase, kind, direction } = event.payload;
+      listen<MotionEvent>('pet-motion', event => {
+        const { phase, direction, id, ...motion } = event.payload;
         if (phase === 'start') {
-          setMoving(kind);
+          if (!movingRef.current || live.current.expanded || !live.current.roam) return;
+          motionId.current = id;
+          setTravel({ ...motion, stage: 'move', started: performance.now() });
           if (direction) setFacing(direction > 0 ? 1 : -1);
           return;
         }
+        // A cancelled move may report back after a drag or a new takeoff.
+        if (motionId.current !== id) return;
+        motionId.current = null;
         movingRef.current = false;
         echoUntil.current = Date.now() + 800;
-        setMoving(null);
+        setTravel(phase === 'end' && motion.kind !== 'walk'
+          ? { ...motion, stage: 'land', started: performance.now(), seconds: settling } : null);
         if (phase === 'end') {
-          if (kind !== 'walk') { setLanding(true); window.setTimeout(() => setLanding(false), 380); }
           const number = pendingPerch.current;
           const carryOn = () => { if (plan.current) window.setTimeout(() => void advance(), plan.current.pause); };
           if (number !== undefined) void command('pet_perch', { number }).then(() => { perched.current = true; perchedOn.current = number; carryOn(); }).catch(() => { plan.current = null; void land(); });
@@ -230,9 +240,26 @@ export function usePetWorld({ enabled, roam, aware, nudges, motion, scale, expan
   }, [enabled, roam, fresh, begin]);
 
   useEffect(() => {
-    if (!enabled) return;
-    if (expanded) { movingRef.current = false; perched.current = false; perchedOn.current = null; plan.current = null; void command('pet_stop').catch(() => {}); setNudge(null); setAsk(null); }
-  }, [enabled, expanded]);
+    if (travel?.stage !== 'land') return;
+    const timer = window.setTimeout(() => setTravel(current => current === travel ? null : current), settling * 1000);
+    return () => window.clearTimeout(timer);
+  }, [travel]);
+
+  const interrupt = useCallback(() => {
+    request.current++;
+    motionId.current = null;
+    movingRef.current = false;
+    pendingPerch.current = undefined;
+    perched.current = false;
+    perchedOn.current = null; plan.current = null;
+    setTravel(null);
+    setAsk(null);
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || !roam || expanded) interrupt();
+    if (enabled && expanded) { void command('pet_stop').catch(() => {}); setNudge(null); }
+  }, [enabled, roam, expanded, interrupt]);
 
   // Invisible and click-through while the user presents, meets or works full screen.
   useEffect(() => {
@@ -278,11 +305,7 @@ export function usePetWorld({ enabled, roam, aware, nudges, motion, scale, expan
     else if (action !== 'dismiss') live.current.onAction(action);
   }, []);
   const beforeDrag = useCallback(() => {
-    movingRef.current = false;
-    plan.current = null;
-    perched.current = false;
-    perchedOn.current = null;
-    setAsk(null);
+    interrupt();
     void command('pet_stop').catch(() => {});
     // Picked up by the scruff, unless it's the open panel being moved. If the window never
     // moves, it's put straight back down.
@@ -295,7 +318,7 @@ export function usePetWorld({ enabled, roam, aware, nudges, motion, scale, expan
         .catch(error => { live.current.react('tilt'); live.current.onWindowError(typeof error === 'string' ? error : error instanceof Error ? error.message : t('pet.window.unreadable')); })
         .finally(() => { watchingDrop.current = false; });
     }
-  }, [putDown]);
+  }, [putDown, interrupt]);
 
-  return { moving, facing, speed: moving ? speed : speeds[motion], landing: landingNow, asleep, held, quiet, nudge, act, beforeDrag, ask: !!ask, knock };
+  return { travel, facing, asleep, held, quiet, nudge, act, beforeDrag, ask: !!ask, knock };
 }
