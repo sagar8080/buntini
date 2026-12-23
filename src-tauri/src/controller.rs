@@ -4091,6 +4091,17 @@ where
                 notes.push("several asks for the allowed brain".into());
                 work_out = true;
             }
+            // Someone the question names may have changed a plan since: a brain that may see Mail
+            // reads what they wrote too.
+            let with_mail: Vec<String> = sources.iter().cloned().chain(["read_mail".to_string()]).collect();
+            if work_out && allowed.is_some() && tagged.is_empty() && sources.iter().any(|tool| tool == "read_calendar") && !sources.iter().any(|tool| tool == "read_mail") && offered.iter().any(|tool| tool == "read_mail") && crate::decision::shareable(settings, &with_mail) {
+                let titles = hits.mail_from_named();
+                if !titles.is_empty() {
+                    notes.push(format!("added read_mail for {}", titles.join("; ")));
+                    sources = with_mail;
+                    sources.sort_by_key(|tool| crate::personal_answer::every_source().iter().position(|source| source == tool));
+                }
+            }
             // Mail's own search sees senders and subjects alone: it's searched for the question's
             // words the index finds there ("pantry", not "add" and "ive"), names first.
             let mut search: Vec<(bool, String)> = hits
