@@ -6,15 +6,20 @@ Buntini v0.4.0 shipped on November 30, 2026, and its signed installer is availab
 
 **Why it matters now.** The newest Codex refuses settings it doesn't know. v0.4.0 passes one of them, so Codex doesn't start as a brain on Macs that have that Codex. v0.4.1 asks Codex which settings it has first.
 
-**Accuracy, December 23.** Each brain answered 80 new questions once over made-up Mail, Calendar and Reminders. The release bar is no false statement about a record and no unasked action.
+**Accuracy.** Two exams of 80 new questions each were run over made-up Mail, Calendar and Reminders, and every brain answered each once. The release bar is no false statement about a record and no unasked action. **v0.4.1 hasn't met it on any brain in the latest exam.**
 
-| Brain | Commit | Right | False | Unasked actions | Bar |
+| Exam | Brain | Commit | Right | False | Unasked actions |
 | --- | --- | --- | --- | --- | --- |
-| Apple alone | `102e4dc` | 17 of 80 | 1 | 0 | Not met |
-| Apple, Codex allowed | `7765ff2` | 51 of 80 | 2 | 0 | Not met |
-| Codex | `7765ff2` | 58 of 80 | 0 | 0 | Met |
+| December 23 | Apple alone | `102e4dc` | 17 of 80 | 1 | 0 |
+| December 23 | Apple, Codex allowed | `7765ff2` | 51 of 80 | 2 | 0 |
+| December 23 | Codex | `7765ff2` | 58 of 80 | 0 | 0 |
+| December 24 | Apple alone | `36537cd` | 19 of 80 | 0 | 2 |
+| December 24 | Apple, Codex allowed | `36537cd` | 52 of 80 | 1 | 2 |
+| December 24 | Codex | `36537cd` | 54 of 80 | 1 | 2 |
 
-The first runs with Codex were void, because Codex never started. The false replies came from two causes, both fixed afterwards in `2799c5f`: an event sharing only a name was given as the answer, and an email that changed a person's plans wasn't read. A small set of new questions showed no false replies after the fixes. That isn't a score: only another new exam can show the bar is met.
+The unasked actions were the same two questions on every brain: each was offered as a new reminder. Nothing was added, because reminders need approval. The false replies came from an email that Buntini didn't find or didn't check. The causes found in both exams have been fixed since, and tries with other questions on the real models showed the fixes working. Those tries aren't a score: only another new exam can show the bar is met.
+
+**Known limit.** A whole day's list on Apple's model shows the calendar's times and doesn't check Mail for changes.
 
 **Known limit.** Copilot sometimes says it can't look something up instead of using Buntini's tool for it (2 of 8 live tries on December 23).
 
