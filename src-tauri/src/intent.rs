@@ -79,6 +79,11 @@ pub(crate) fn asks(text: &str) -> bool {
         ["don't" | "dont", "let" | "forget", ..] | ["do", "not", "let" | "forget", ..] | ["never", "let", "me", ..] => false,
         // "Give me the start and end of the dentist appointment" asks to be told something.
         ["give" | "tell" | "show", "me", ..] => true,
+        // "Add up all my open reminders" asks for a number.
+        ["add", "up", ..] => true,
+        // "If I pay when my reminder says, is that soon enough" asks after its condition; "if it
+        // rains, remind me to…" tells.
+        ["if", ..] => lower.split_once(',').is_some_and(|(_, rest)| !rest.trim().is_empty() && asks(rest)),
         [first, ..] => ASKING.contains(&first.replace('’', "'").as_str()),
     }
 }
@@ -194,10 +199,10 @@ mod tests {
 
     #[test]
     fn questions_are_told_from_requests() {
-        for question in ["what's on tomorrow", "did Ana write back", "free at 11?", "can I freeze milk", "is wifi on", "any emails", "give me the start and end of the dentist appointment", "tell me the first appointment tomorrow"] {
+        for question in ["what's on tomorrow", "did Ana write back", "free at 11?", "can I freeze milk", "is wifi on", "any emails", "give me the start and end of the dentist appointment", "tell me the first appointment tomorrow", "if I pay Dana when my reminder says, is that soon enough", "add up my overdue reminders"] {
             assert!(asks(question), "{question}");
         }
-        for request in ["timer 25 min", "can you call mum", "brightness to 50%", "quit Spotify", "could you add eggs to my reminders", "don't let me forget to water the plants on sunday", "Don’t forget to remind me about the bins", "do not let me forget the parcel"] {
+        for request in ["timer 25 min", "can you call mum", "brightness to 50%", "quit Spotify", "could you add eggs to my reminders", "don't let me forget to water the plants on sunday", "Don’t forget to remind me about the bins", "do not let me forget the parcel", "if it rains, remind me to bring the washing in", "if you can, could you add eggs to my reminders", "if possible, book the vet"] {
             assert!(!asks(request), "{request}");
         }
     }

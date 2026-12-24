@@ -468,6 +468,16 @@ pub(crate) fn requests_payment(prompt: &str) -> bool {
     })
 }
 
+/// Whether a clause only works from its reminders, events or notes, and makes none: "add up all
+/// my open reminders", "make a list of my meetings". "Add milk to my reminders" makes one.
+fn only_mentions(tokens: &[&str], targets: &[&str]) -> bool {
+    let mentioned = |at: usize| match tokens[..at].iter().rev().find(|token| ["to", "in", "into", "on", "of", "from", "about"].contains(token)) {
+        Some(link) => ["of", "from", "about"].contains(link),
+        None => tokens.starts_with(&["add", "up"]),
+    };
+    tokens.iter().enumerate().filter(|(_, token)| targets.contains(token)).all(|(at, _)| mentioned(at))
+}
+
 pub(crate) fn requested_actions(prompt: &str) -> (Vec<&'static str>, bool) {
     // "Follow up with Ana until she replies" asks for a goal now; each follow-up is a
     // check-in's own task.
@@ -579,11 +589,11 @@ pub(crate) fn requested_actions(prompt: &str) -> (Vec<&'static str>, bool) {
                     Some("start_call")
                 }
                 "remind" if tokens.get(1) == Some(&"me") => Some("add_reminder"),
-                "add" | "create" | "set" | "make" if has(&["reminder", "reminders"]) => {
+                "add" | "create" | "set" | "make" if has(&["reminder", "reminders"]) && !only_mentions(&tokens, &["reminder", "reminders"]) => {
                     Some("add_reminder")
                 }
                 "add" | "create" | "make" | "schedule"
-                    if has(&["calendar", "event", "events", "meeting", "appointment"]) =>
+                    if has(&["calendar", "event", "events", "meeting", "appointment"]) && !only_mentions(&tokens, &["calendar", "event", "events", "meeting", "appointment"]) =>
                 {
                     Some("add_calendar_event")
                 }
@@ -591,7 +601,7 @@ pub(crate) fn requested_actions(prompt: &str) -> (Vec<&'static str>, bool) {
                     Some("add_calendar_event")
                 }
                 "create" | "make" | "write" | "save" | "add" | "take"
-                    if has(&["note", "notes"]) =>
+                    if has(&["note", "notes"]) && !only_mentions(&tokens, &["note", "notes"]) =>
                 {
                     Some("create_note")
                 }
@@ -2438,6 +2448,23 @@ mod tests {
         }
         assert_eq!(requested_actions("Create a note. Add a reminder.").0, ["create_note", "add_reminder"]);
         assert_eq!(requested_actions("Don't create a note; add a reminder.").0, ["add_reminder"]);
+        // Reminders to count or list aren't one to add.
+        for asked in ["add up all my open reminders for me, whats the number", "make a list of my reminders", "create a summary of this week's reminders", "add up the reminders due friday", "add up my calendar events this week", "make a list of my events", "create a summary of my notes"] {
+            assert!(requested_actions(asked).0.is_empty(), "{asked}");
+        }
+        for (asked, tool) in [
+            ("add lunch about the meeting to my calendar", "add_calendar_event"),
+            ("schedule a review of the event", "add_calendar_event"),
+            ("add the dentist appointment from this email", "add_calendar_event"),
+            ("create an event from 3 to 4 on friday", "add_calendar_event"),
+            ("make a note about the meeting", "create_note"),
+            ("save a summary of this page to my notes", "create_note"),
+        ] {
+            assert_eq!(requested_actions(asked).0, [tool], "{asked}");
+        }
+        for asked in ["add milk to my reminders", "add up-to-date passport photos to reminders", "create reminders for the bins and the plants", "set up a reminder for the bins", "add a call about the boiler to my reminders", "make me a reminder"] {
+            assert_eq!(requested_actions(asked).0, ["add_reminder"], "{asked}");
+        }
     }
 
     #[test]
