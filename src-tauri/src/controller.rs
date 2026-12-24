@@ -4104,16 +4104,21 @@ where
             }
             // Mail's own search sees senders and subjects alone: it's searched for the question's
             // words the index finds there ("pantry", not "add" and "ive"), names first.
-            let mut search: Vec<(bool, String)> = hits
+            // Words from the email holding most of the question come first: the school's "Museum
+            // visit" had what "Etta's lunch for the museum" asked, and "museum" was never searched.
+            let mut search: Vec<(std::cmp::Reverse<usize>, bool, String)> = hits
                 .words
                 .iter()
                 .enumerate()
-                .filter(|(at, (word, _))| hits.matches.iter().zip(&hits.titles).any(|((app, held), title)| app == "mail" && held.contains(at) && title.to_lowercase().contains(&word.to_lowercase())))
-                .map(|(_, (word, name))| (!*name, word.to_lowercase()))
+                .filter_map(|(at, (word, name))| {
+                    let word = word.to_lowercase();
+                    let most = hits.matches.iter().zip(&hits.titles).filter(|((app, held), title)| app == "mail" && held.contains(&at) && title.to_lowercase().contains(&word)).map(|((_, held), _)| held.len()).max()?;
+                    Some((std::cmp::Reverse(most), !*name, word))
+                })
                 .collect();
-            search.sort_by_key(|(plain, _)| *plain);
-            search.dedup_by(|a, b| a.1 == b.1);
-            let search: Vec<String> = search.into_iter().map(|(_, word)| word).take(2).collect();
+            search.sort_by_key(|(most, plain, _)| (*most, *plain));
+            search.dedup_by(|a, b| a.2 == b.2);
+            let search: Vec<String> = search.into_iter().map(|(.., word)| word).take(crate::decision::MAIL_SEARCHES).collect();
             if !search.is_empty() {
                 notes.push(format!("mail searched for {}", search.join(", ")));
             }
@@ -4270,6 +4275,17 @@ where
             })
             .flatten()
             .or_else(|| crate::personal_answer::source_read(&flow.contract.current_request, &flow.steps));
+        // Someone invited may have written since the calendar entry was made. An allowed brain
+        // gets their email only when it may see Mail.
+        let to_brain = flow.decision.as_ref().is_some_and(|decided| decided.brain.is_some());
+        let mail = "read_mail".to_string();
+        if small && own_read.is_none() && task.apps.is_empty() && offered.contains(&mail) && (!to_brain || crate::decision::shareable(settings, std::slice::from_ref(&mail))) {
+            own_read = crate::personal_answer::guest_mail_read(&flow.contract.current_request, &flow.steps, |guest| {
+                let hits = index_hits(state, settings, guest);
+                // An index title opens with the sender.
+                !hits.built || hits.matches.iter().zip(&hits.titles).any(|((app, _), title)| app == "mail" && title.to_lowercase().starts_with(&guest.to_lowercase()))
+            });
+        }
         if small && own_read.is_none() && worked_out && flow.contract.outcomes.iter().all(|outcome| outcome.kind == "answer" || outcome.status == "complete") {
             if let Some(reads) = crate::personal_answer::only_reads(&flow.steps) {
                 let goal = flow.contract.current_request.clone();
@@ -4298,7 +4314,10 @@ where
                 let steps = flow.steps.clone();
                 // The apps read, and the others it may ask for: offered, allowed to leave this Mac
                 // for that brain, and not read yet.
-                let read: Vec<String> = flow.contract.own_sources.clone().unwrap_or_default();
+                let mut read: Vec<String> = flow.contract.own_sources.clone().unwrap_or_default();
+                if !read.contains(&mail) && reads.iter().any(|step| step.tool == mail) {
+                    read.push(mail.clone());
+                }
                 let more: Vec<String> = crate::personal_answer::every_source()
                     .into_iter()
                     .filter(|tool| !read.contains(tool) && task.apps.is_empty() && crate::decision::shareable(settings, std::slice::from_ref(tool)) && offered.contains(tool))
@@ -4358,7 +4377,7 @@ where
                     };
                     answers.push(answer);
                 }
-                let answer = answers.join("\n\n");
+                let answer = crate::personal_answer::with_changes(answers.join("\n\n"), &flow.steps);
                 task.answer = answer;
                 flow.contract.mark_answer_complete();
                 flow.state = "completed".into();

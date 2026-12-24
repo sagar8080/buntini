@@ -24,6 +24,8 @@ const LOOK_AHEAD_DAYS: i64 = 30;
 /// As much mail as one read shows (`read_mail`'s own most); every match is still counted by
 /// day beyond this.
 pub const MAIL_READ: usize = crate::apps::MAIL_SHOWN;
+/// How many of a question's words Mail is searched for.
+pub const MAIL_SEARCHES: usize = 3;
 /// What Apple's model is shown, in its 4,096-token window.
 const ON_DEVICE_CHARACTERS: usize = 4_500;
 /// Rounds of Rust tools an external brain may ask for before it must answer.
@@ -649,7 +651,7 @@ pub fn planned_reads(tool: &str, goal: &str, today: NaiveDate, search: &[String]
             let mut reads = vec![json!({"limit":MAIL_READ,"unread":unread})];
             // Mail's own search looks back months, by sender and subject.
             let words = if search.is_empty() { crate::personal_answer::names_in(goal) } else { search.to_vec() };
-            for word in words.into_iter().take(2) {
+            for word in words.into_iter().take(MAIL_SEARCHES) {
                 reads.push(json!({"limit":MAIL_READ,"unread":unread,"query":word}));
             }
             reads
@@ -791,6 +793,7 @@ pub fn digest(goal: &str, reads: &[&Step], now: NaiveDateTime) -> Digest {
     let mut seen: Vec<(String, String)> = Vec::new();
     let mut mail_counts: Vec<(String, u64, u64)> = Vec::new();
     let mut mail_scope: Vec<String> = Vec::new();
+    let mut mail_partly = false;
     let mut events: Vec<(NaiveDateTime, NaiveDateTime, bool, String)> = Vec::new();
     let mut reminders: Vec<(Option<String>, String, String)> = Vec::new();
     let mut calendar_span: Option<(String, String)> = None;
@@ -800,9 +803,13 @@ pub fn digest(goal: &str, reads: &[&Step], now: NaiveDateTime) -> Digest {
         if tool == "read_mail" {
             let query = evidence["scope"]["query"].as_str().unwrap_or_default();
             let found = evidence["total"].as_u64().unwrap_or(0);
+            // Told only how many there are, Codex said "nothing in Mail" of an email it wasn't given.
+            let given = evidence["count"].as_u64().unwrap_or(0);
+            let part = if given < found || evidence["complete"] == false { format!(" (only the newest {given} are below; the others weren't read)") } else { String::new() };
+            mail_partly |= !part.is_empty();
             mail_scope.push(match query {
-                "" => format!("{found} emails from the last two weeks{}", if evidence["scope"]["unreadOnly"] == true { ", unread only" } else { "" }),
-                query => format!("{found} emails from the last four months with “{query}” in the sender or subject"),
+                "" => format!("{found} emails from the last two weeks{}{part}", if evidence["scope"]["unreadOnly"] == true { ", unread only" } else { "" }),
+                query => format!("{found} emails from the last four months with “{query}” in the sender or subject{part}"),
             });
             if query.is_empty() {
                 for day in evidence["scope"]["countsByDay"].as_array().into_iter().flatten() {
@@ -905,6 +912,9 @@ pub fn digest(goal: &str, reads: &[&Step], now: NaiveDateTime) -> Digest {
     // What Rust works out across the records.
     if !mail_scope.is_empty() {
         facts.push(format!("Mail read: {}.", mail_scope.join("; ")));
+        if mail_partly {
+            facts.push("Mail was read only in part. If these emails don't hold the answer, say the emails you read don't say, never that nothing in Mail does.".into());
+        }
         if !mail_counts.is_empty() {
             mail_counts.sort_by(|a, b| b.0.cmp(&a.0));
             let days: Vec<String> = mail_counts
@@ -1661,6 +1671,17 @@ mod tests {
             assert!(missing.is_empty() || fine.contains("12 months"), "{fine}: {missing:?}");
         }
         assert_eq!(unconfirmed("It came to $25.00.", &known), vec!["25.00"]);
+    }
+
+    #[test]
+    fn a_brain_is_told_when_it_has_only_part_of_mail() {
+        let inbox = [
+            ("2026-11-16 16:40", true, "Acme Billing <billing@acme.example>", "Invoice", "Due on 20 November."),
+            ("2026-11-17 04:00", true, "Uber Receipts <uber@uber.example>", "Your trip", "Thanks for riding."),
+        ];
+        let read = |limit: usize| digest("what can't I pack for the farm", &[&step("read_mail", json!({"limit":limit}), crate::apps::inbox_world("", false, limit, &inbox))], now()).text;
+        assert!(read(1).contains("only the newest 1 are below") && read(1).contains("Mail was read only in part."), "{}", read(1));
+        assert!(!read(20).contains("only in part"), "{}", read(20));
     }
 
     #[test]

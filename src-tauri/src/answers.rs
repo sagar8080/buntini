@@ -197,14 +197,38 @@ fn matching<'a, T>(items: &'a [T], words: &[String], text: impl Fn(&T) -> String
 /// answering from the calendar alone stated the old time as fact.
 fn newest_mail_about<'a>(event: &Event, mail: &'a [Mail]) -> Option<&'a Mail> {
     // Newest first.
-    mail.iter().find(|mail| changes_event(&event.title, event.start, event.modified, &format!("{} {} {}", mail.sender, mail.subject, mail.body), mail.received))
+    mail.iter().find(|mail| changes_event(&event.title, event.start, event.modified, &format!("{} {} {}", mail.sender, mail.subject, mail.body), mail.received, event.attendees.iter().any(|guest| is_from(guest, &mail.sender))))
 }
 
-/// Whether an email may change an event: it names it (every word of its title), and came before
-/// it starts and after its calendar entry last changed.
-pub(crate) fn changes_event(title: &str, start: NaiveDateTime, modified: Option<NaiveDateTime>, mail: &str, received: NaiveDateTime) -> bool {
+/// Whether an email may change an event: it names it (every word of its title), or someone going
+/// writes of a change (`from_guest`: a plumber's "Change of plan" names no event), and it came
+/// before the event starts and after its calendar entry last changed.
+pub(crate) fn changes_event(title: &str, start: NaiveDateTime, modified: Option<NaiveDateTime>, mail: &str, received: NaiveDateTime, from_guest: bool) -> bool {
+    received < start && modified.is_none_or(|changed| received > changed) && (names_event(title, mail) || (from_guest && speaks_of_a_change(mail)))
+}
+
+/// Whether an email has every word of an event's title.
+fn names_event(title: &str, mail: &str) -> bool {
     let words = crate::personal_answer::question_words_of(title);
-    !words.is_empty() && received < start && modified.is_none_or(|changed| received > changed) && words.iter().all(|word| holds(mail, word))
+    !words.is_empty() && words.iter().all(|word| holds(mail, word))
+}
+
+/// Whether an email says that plans changed or someone won't be there. A guest's other emails
+/// ("here are the photos") have nothing to do with the event.
+fn speaks_of_a_change(mail: &str) -> bool {
+    const CHANGES: [&str; 32] = [
+        "instead", "rather than", "change of", "changed", "changing", "moved", "moving", "move it", "move our", "reschedule", "rescheduled", "postpone", "postponed", "cancel", "cancelled", "canceled", "called off",
+        "put back", "brought forward", "running late", "be late", "earlier than", "later than", "can't make", "cannot make", "can't come", "won't be", "will miss", "away", "on leave", "my leave", "out of office",
+    ];
+    let mail = mail.replace('’', "'").to_lowercase();
+    CHANGES.iter().any(|said| crate::personal_answer::has_phrase(&mail, said))
+}
+
+/// Whether an email's sender is this guest, by full name or address.
+pub(crate) fn is_from(guest: &str, sender: &str) -> bool {
+    let (guest, sender) = (guest.trim().to_lowercase(), sender.to_lowercase());
+    let name = sender.split('<').next().unwrap_or(&sender).trim().trim_matches('"').trim();
+    !guest.is_empty() && (name == guest || (guest.contains('@') && sender.contains(&guest)))
 }
 
 /// When a calendar record starts and when its entry last changed, as a read gives them.
@@ -523,9 +547,10 @@ pub fn candidates(goal: &str, reads: &[&Step], now: NaiveDateTime) -> Vec<Candid
             let about = match newest_mail_about(event, &found.mail) {
                 // Said as what the calendar has, beside what the email says, never as fact.
                 Some(mail) => format!(
-                    "Your calendar has {}: {}, {when}, {place}{with}. The newest email that mentions it, from {} on {} at {}, says: “{}”",
+                    "Your calendar has {}: {}, {when}, {place}{with}. {}, from {} on {} at {}, says: “{}”",
                     event.title,
                     day_words(event.start.date(), today),
+                    if names_event(&event.title, &format!("{} {} {}", mail.sender, mail.subject, mail.body)) { "The newest email that mentions it" } else { "An email that may change it" },
                     mail.sender,
                     short_day(mail.received.date()),
                     mail.received.format("%H:%M"),
