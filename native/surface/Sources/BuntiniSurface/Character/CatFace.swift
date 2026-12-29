@@ -22,11 +22,14 @@ struct FacePose {
     enum Mouth { case rest, smile, frown, speaking, yawn }
 }
 
-/// The region of the 180 × 180 drawing the head and its accessories cover.
-let faceBox = CGRect(x: 38, y: 30, width: 104, height: 112)
-
 struct CatFace {
     let look: SurfaceKit.Cat
+
+    /// The bandana hangs below the chin, down to y = 148 in the 180 × 180 drawing.
+    var bounds: CGRect {
+        let bandana = look.character == "cat" && look.accessory == "bandana"
+        return CGRect(x: 35, y: 30, width: 110, height: bandana ? 122 : 112)
+    }
 
     func draw(_ context: inout GraphicsContext, pose: FacePose) {
         if look.character == "orb" {
@@ -36,19 +39,27 @@ struct CatFace {
         let coat = Coat.named(look.coat)
         let accent = RGB(hex: look.accent)
         let tabby = look.coat == "ginger" || look.coat == "gray"
-        let deep = coat.shade.mix(coat.outline, 0.3)
+        let deep = look.coat == "white" ? RGB(hex: "#B6ADB8") : coat.shade.mix(coat.outline, 0.44)
         let tuft = coat.belly.mix(white, 0.5)
         let leftEar = coat.point ?? coat.patchA ?? coat.base
         let rightEar = coat.point ?? coat.patchB ?? coat.base
-        let lids: RGB = look.coat == "black" || look.coat == "tuxedo" ? RGB(hex: "#F4E9DA") : look.coat == "siamese" ? RGB(hex: "#2E1F18") : coat.outline
-        let mouthLine = look.coat == "siamese" ? RGB(hex: "#3A2A22") : coat.outline
-        let edgeLift = coat.base.luminance > 0.7 ? 0.12 : 0.32
+        let dark = coat.base.luminance < 0.12
+        let lids = dark ? RGB(hex: "#F4E9DA") : look.coat == "siamese" ? RGB(hex: "#2E1F18") : coat.outline.mix(ink, 0.32)
+        let mouthLine: RGB
+        switch look.coat {
+        case "siamese": mouthLine = RGB(hex: "#F9CEAD")
+        case "black": mouthLine = RGB(hex: "#F5DCD1")
+        default: mouthLine = coat.outline.mix(ink, 0.4)
+        }
+        let rim = dark ? coat.base.mix("#E5DBFF", 0.4) : coat.outline.mix(coat.base, 0.18)
+        let contour = dark ? coat.base.mix("#B9B1CD", 0.21) : coat.outline.mix(ink, 0.21)
         let edge = GraphicsContext.Shading.linearGradient(
-            Gradient(stops: [.init(color: coat.outline.mix(coat.base, edgeLift).color, location: 0), .init(color: coat.outline.color, location: 0.55)]),
+            Gradient(stops: [.init(color: rim.color, location: 0), .init(color: contour.color, location: 0.72)]),
             startPoint: CGPoint(x: 62, y: 52), endPoint: CGPoint(x: 124, y: 160))
-        let line = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+        let line = StrokeStyle(lineWidth: 1.95, lineCap: .round, lineJoin: .round)
         let headFill = GraphicsContext.Shading.radialGradient(
-            Gradient(colors: [coat.base.mix(white, 0.26).color, coat.base.color]), center: CGPoint(x: 80, y: 72), startRadius: 0, endRadius: 44)
+            Gradient(colors: [coat.base.mix(white, dark ? 0.15 : 0.3).color, coat.base.color]),
+            center: CGPoint(x: 76, y: 70), startRadius: 0, endRadius: 48)
 
         var head = context
         // The head turns toward the cursor, as `.cat-head-gaze` does in styles.css.
@@ -62,31 +73,35 @@ struct CatFace {
         mirrored.scaleBy(x: -1, y: 1)
         drawEar(&mirrored, fill: rightEar, coat: coat, tuft: tuft, edge: edge, line: line, flick: pose.ear)
 
-        let headPath = SVGPath.path("M52 98C49 76 66 58 90 58C114 58 131 76 128 98L134 103L127 105L131 111L123 110C117 122 105 128 90 128C75 128 63 122 57 110L49 111L53 105L46 103Z")
+        let headPath = SVGPath.path("M49 93C49 74 61 60 80 56Q87 55 92 50Q93 53 91 55Q96 54 100 52L98 56C117 58 131 73 131 93Q131 97 135 100L131 101Q132 105 135 107L128 108C122 121 107 127 90 127C73 127 58 121 52 108L45 107Q48 105 49 101L45 100Q49 97 49 93Z")
         head.fill(headPath, with: headFill)
         if look.coat == "calico", let a = coat.patchA, let b = coat.patchB {
-            head.fill(SVGPath.path("M53 92C51 76 60 64 74 61C78 68 77 80 70 88C65 92 58 94 53 92Z"), with: .color(a.color))
-            head.fill(SVGPath.path("M100 60C115 62 127 74 128 88C120 88 110 82 104 74C101 70 100 65 100 60Z"), with: .color(b.color))
+            head.fill(SVGPath.path("M49 96C48 76 61 60 81 56C87 65 84 77 76 81C65 81 64 95 49 96Z"), with: .color(a.color))
+            head.fill(SVGPath.path("M100 56C118 59 132 73 131 94C117 95 117 83 106 80Q94 73 100 56Z"), with: .color(b.color))
         }
         if tabby, let marks = coat.marks {
-            head.stroke(SVGPath.path("M83 64L85 72M90 61V71M97 64L95 72M54 96L63 98M53 102L62 102M126 96L117 98M127 102L118 102"), with: .color(marks.color), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+            head.fill(SVGPath.path("M77 57Q77 67 85 74L82 56ZM87 56Q88 70 90 77Q93 68 93 56ZM98 56L95 74Q102 68 103 57ZM50 87Q57 89 61 96Q55 95 49 92ZM49 97Q56 97 61 102Q55 102 48 100ZM130 87Q123 89 119 96Q125 95 131 92ZM131 97Q124 97 119 102Q125 102 132 100Z"), with: .color(marks.color))
         }
         head.fill(headPath, with: .radialGradient(
-            Gradient(stops: [.init(color: deep.opacity(0), location: 0.6), .init(color: deep.opacity(0.68), location: 1)]),
-            center: CGPoint(x: 86, y: 86), startRadius: 0, endRadius: 46))
+            Gradient(stops: [.init(color: deep.opacity(0), location: 0.47),
+                             .init(color: deep.opacity(0.57), location: 0.9),
+                             .init(color: deep.opacity(0.37), location: 1)]),
+            center: CGPoint(x: 83, y: 80), startRadius: 0, endRadius: 50))
         head.stroke(headPath, with: edge, style: line)
+        head.stroke(SVGPath.path("M52 88Q54 71 70 63M110 63Q124 71 127 83"),
+                    with: .color(RGB(hex: "#FFF7E9").opacity(dark ? 0.24 : 0.34)), style: StrokeStyle(lineWidth: 1.65, lineCap: .round))
 
         // Muzzle, or the tuxedo's blaze, or the Siamese mask.
         switch look.coat {
         case "tuxedo":
-            head.fill(SVGPath.path("M86 102C87 92 88 84 90 76C92 84 93 92 94 102C100 99 106 101 106 108C106 118 98 124 90 124C82 124 74 118 74 108C74 101 80 99 86 102Z"), with: .color(coat.belly.color))
+            head.fill(SVGPath.path("M68 111C69 105 76 105 81 101C88 96 85 86 90 78C96 87 92 96 99 101C104 105 111 105 112 111C112 119 100 125 90 125C80 125 68 119 68 111Z"), with: .color(coat.belly.color))
         case "siamese":
             let point = coat.point ?? coat.outline
-            ellipse(&head, center: CGPoint(x: 90, y: 106), rx: 27, ry: 21, stops: [(point, 0.95, 0), (point, 0.82, 0.4), (point, 0.38, 0.75), (point, 0, 1)], focusY: 0.56)
+            ellipse(&head, center: CGPoint(x: 90, y: 102), rx: 36, ry: 24, stops: [(point, 0.95, 0), (point, 0.82, 0.4), (point, 0.38, 0.75), (point, 0, 1)])
         default:
-            head.fill(SVGPath.path("M77 109C77 102 83 100 90 104C97 100 103 102 103 109C103 116 97 120 90 120C83 120 77 116 77 109Z"), with: .radialGradient(
+            head.fill(SVGPath.path("M70 111C70 104 79 100 84 100Q90 94 96 100C101 100 110 104 110 111C110 120 100 124 90 124C80 124 70 120 70 111Z"), with: .radialGradient(
                 Gradient(stops: [.init(color: coat.belly.color, location: 0), .init(color: coat.belly.color, location: 0.74), .init(color: coat.belly.opacity(0), location: 1)]),
-                center: CGPoint(x: 90, y: 110), startRadius: 0, endRadius: 15))
+                center: CGPoint(x: 90, y: 110), startRadius: 0, endRadius: 21))
         }
 
         // Blush.
@@ -96,11 +111,12 @@ struct CatFace {
         }
 
         // Eyes.
+        head.fill(SVGPath.path("M67 79Q71 74 76 78Q72 77 67 79ZM113 79Q109 74 104 78Q108 77 113 79Z"), with: .color((dark ? tuft : contour).opacity(0.64)))
         switch pose.eyes {
         case .open, .wink:
-            drawEye(&head, cx: 74, iris: look.eyes == "odd" ? Coat.eye("blue") : Coat.eye(look.eyes), pose: pose, headFill: headFill)
+            drawEye(&head, cx: 73, iris: look.eyes == "odd" ? Coat.eye("blue") : Coat.eye(look.eyes), pose: pose, headFill: headFill)
             if pose.eyes == .open {
-                drawEye(&head, cx: 106, iris: look.eyes == "odd" ? Coat.eye("amber") : Coat.eye(look.eyes), pose: pose, headFill: headFill)
+                drawEye(&head, cx: 107, iris: look.eyes == "odd" ? Coat.eye("amber") : Coat.eye(look.eyes), pose: pose, headFill: headFill)
             } else {
                 head.stroke(SVGPath.path("M97 95Q106 100.5 115 95"), with: .color(lids.color), style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
             }
@@ -113,8 +129,8 @@ struct CatFace {
         }
 
         // Nose.
-        head.fill(SVGPath.path("M86.5 106.5C86.5 104.8 93.5 104.8 93.5 106.5C93.5 108.3 91.2 110 90 110C88.8 110 86.5 108.3 86.5 106.5Z"), with: .linearGradient(
-            Gradient(colors: [coat.nose.mix(white, 0.3).color, coat.nose.color]), startPoint: CGPoint(x: 90, y: 104.8), endPoint: CGPoint(x: 90, y: 110)))
+        head.fill(SVGPath.path("M86 106C86 104.1 94 104.1 94 106C94 107.5 91.4 110 90 110C88.6 110 86 107.5 86 106Z"), with: .linearGradient(
+            Gradient(colors: [coat.nose.mix(white, 0.13).color, coat.nose.mix("#94374D", 0.5).color]), startPoint: CGPoint(x: 90, y: 104.8), endPoint: CGPoint(x: 90, y: 110)))
         head.fill(Path(ellipseIn: CGRect(x: 88.6 - 1.3, y: 106.2 - 0.75, width: 2.6, height: 1.5)), with: .color(white.opacity(0.55)))
 
         // Mouth.
@@ -122,7 +138,7 @@ struct CatFace {
         let inside = RGB(hex: "#7A3B4A")
         switch pose.mouth {
         case .rest:
-            head.stroke(SVGPath.path("M90 110V112.5M85 112.5C86.5 115.5 89 115.5 90 112.5C91 115.5 93.5 115.5 95 112.5"), with: .color(mouthLine.color), style: mouthStyle)
+            head.stroke(SVGPath.path("M90 109.7V112.3M83 113C84.4 115.6 88.2 115.8 90 112.3C91.8 115.8 95.6 115.6 97 113"), with: .color(mouthLine.color), style: mouthStyle)
         case .smile:
             let smile = SVGPath.path("M83.5 112C85 119.5 95 119.5 96.5 112C93 113.6 87 113.6 83.5 112Z")
             head.fill(smile, with: .color(inside.color))
@@ -137,7 +153,8 @@ struct CatFace {
         }
 
         // Whiskers.
-        head.stroke(SVGPath.path("M58 106Q50 103.4 42 103M58 110Q50 110 41 111.4M59 114Q52 115.4 45 118.4M122 106Q130 103.4 138 103M122 110Q130 110 139 111.4M121 114Q128 115.4 135 118.4"), with: .color(coat.whisker.opacity(0.72)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        head.stroke(SVGPath.path("M74 109h.1M78 111h.1M74 114h.1M106 109h-.1M102 111h-.1M106 114h-.1"), with: .color(coat.whisker.opacity(0.5)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+        head.stroke(SVGPath.path("M67 109Q52 104 37 106M68 113Q54 110 45 113M69 116Q57 118 50 124M113 109Q128 104 143 106M112 113Q126 110 135 113M111 116Q123 118 130 124"), with: .color(coat.whisker.opacity(0.86)), style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
 
         drawAccessory(&head, accent: accent, coat: coat)
         if let outfit = look.outfit { drawOutfit(&head, outfit) }
@@ -146,32 +163,45 @@ struct CatFace {
     private func drawEar(_ context: inout GraphicsContext, fill: RGB, coat: Coat, tuft: RGB, edge: GraphicsContext.Shading, line: StrokeStyle, flick: Double) {
         var ear = context
         if flick != 0 { ear.rotate(around: CGPoint(x: 70, y: 70), by: .degrees(flick)) }
-        let outer = SVGPath.path("M57 82C53 68 52 54 55 45C56 41 60 40 63 42C71 48 78 55 84 63Z")
+        let outer = SVGPath.path("M52 82C46 71 44 49 49 39C53 31 72 47 82 59L74 81Z")
         ear.fill(outer, with: .color(fill.color))
         ear.stroke(outer, with: edge, style: line)
-        ear.fill(outer, with: .linearGradient(Gradient(colors: [coat.outline.opacity(0.28), coat.outline.opacity(0)]), startPoint: CGPoint(x: 58, y: 44), endPoint: CGPoint(x: 70, y: 72)))
-        ear.fill(SVGPath.path("M61 73C59 63 59 55 60 49C66 53 71 58 76 63Z"), with: .linearGradient(
-            Gradient(colors: [coat.ear.mix(coat.outline, 0.3).color, coat.ear.color]), startPoint: CGPoint(x: 0, y: 49), endPoint: CGPoint(x: 0, y: 73)))
-        ear.stroke(SVGPath.path("M64.5 70Q63 64 63.6 58M68.5 67Q66.6 62 66.4 56.6M72.6 64.6Q70 61 69.4 58"), with: .color(tuft.opacity(0.6)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+        ear.fill(outer, with: .linearGradient(
+            Gradient(stops: [.init(color: white.opacity(0.3), location: 0),
+                             .init(color: coat.outline.opacity(0), location: 0.4),
+                             .init(color: coat.outline.opacity(0.32), location: 1)]),
+            startPoint: CGPoint(x: 54, y: 38), endPoint: CGPoint(x: 64, y: 74)))
+        ear.fill(SVGPath.path("M54 73C50 63 50 51 52 43C59 44 69 54 74 62Z"), with: .linearGradient(
+            Gradient(colors: [coat.ear.mix("#A0444E", 0.45).color, coat.ear.color]),
+            startPoint: CGPoint(x: 0, y: 43), endPoint: CGPoint(x: 0, y: 69)))
+        ear.fill(SVGPath.path("M53 44Q61 48 66 56Q59 50 53 50Q52 57 53 62Q51 54 53 44Z"), with: .color(coat.outline.opacity(0.26)))
+        ear.fill(SVGPath.path("M55 73Q57 68 53 61Q57 62 60 66Q59 60 56 56Q64 58 67 65L61 73Z"), with: .color(tuft.opacity(0.9)))
     }
 
     private func drawEye(_ context: inout GraphicsContext, cx: CGFloat, iris: RGB, pose: FacePose, headFill: GraphicsContext.Shading) {
-        let eyeRect = CGRect(x: cx - 9, y: 84, width: 18, height: 20)
-        let eye = Path(ellipseIn: eyeRect)
+        let eye = Path(ellipseIn: CGRect(x: cx - 9.6, y: 83.7, width: 19.2, height: 20.6))
         context.fill(eye, with: .radialGradient(
-            Gradient(stops: [.init(color: iris.mix(white, 0.55).color, location: 0), .init(color: iris.color, location: 0.45), .init(color: iris.mix(ink, 0.35).color, location: 0.86), .init(color: iris.mix(ink, 0.6).color, location: 1)]),
-            center: CGPoint(x: cx, y: 84 + 20 * 0.66), startRadius: 0, endRadius: 11.8))
-        context.fill(SVGPath.path("M\(cx - 8.9) 92.6A9 10 0 0 1 \(cx + 8.9) 92.6Q\(cx) 83.4 \(cx - 8.9) 92.6Z"), with: .color(RGB(hex: "#1E1724").opacity(0.24)))
+            Gradient(stops: [.init(color: iris.mix("#FFF4C7", 0.48).color, location: 0),
+                             .init(color: iris.color, location: 0.38),
+                             .init(color: iris.mix(ink, 0.55).color, location: 0.76),
+                             .init(color: ink.color, location: 1)]),
+            center: CGPoint(x: cx, y: 101.2), startRadius: 0, endRadius: 15))
         var inner = context
         inner.clip(to: eye)
         var look = inner
-        look.translateBy(x: pose.gaze.x * 2.3, y: pose.gaze.y * 2.1)
-        look.translateBy(x: cx, y: 94.5)
+        look.translateBy(x: pose.gaze.x * 2.3 + cx, y: pose.gaze.y * 2.1 + 93.1)
         look.scaleBy(x: pose.pupil, y: pose.pupil)
-        look.translateBy(x: -cx, y: -94.5)
-        look.fill(Path(ellipseIn: CGRect(x: cx - 5.1, y: 94.5 - 7.3, width: 10.2, height: 14.6)), with: .color(RGB(hex: "#1E1724").color))
-        look.fill(Path(ellipseIn: CGRect(x: cx - 2.9 - 2.9, y: 89.8 - 3.2, width: 5.8, height: 6.4)), with: .color(.white))
-        look.fill(Path(ellipseIn: CGRect(x: cx + 3.3 - 1.4, y: 98.8 - 1.4, width: 2.8, height: 2.8)), with: .color(white.opacity(0.85)))
+        look.fill(Path(ellipseIn: CGRect(x: -6.1, y: -7.65, width: 12.2, height: 15.3)), with: .linearGradient(
+            Gradient(colors: [RGB(hex: "#382C41").color, RGB(hex: "#1B1523").color, RGB(hex: "#362739").color]),
+            startPoint: CGPoint(x: 0, y: -7.65), endPoint: CGPoint(x: 0, y: 7.65)))
+
+        // The light stays fixed as the pupil follows the pointer.
+        inner.fill(SVGPath.path("M\(cx - 10) 93Q\(cx) 86 \(cx + 10) 93V82H\(cx - 10)Z"), with: .color(RGB(hex: "#170F25").opacity(0.28)))
+        inner.fill(Path(ellipseIn: CGRect(x: cx - 6.05, y: 86.7, width: 5.3, height: 5.4)), with: .color(.white))
+        inner.fill(Path(ellipseIn: CGRect(x: cx + 2.85, y: 87.65, width: 3.7, height: 1.9)), with: .color(white.opacity(0.23)))
+        inner.fill(Path(ellipseIn: CGRect(x: cx + 2.45, y: 97.15, width: 2.7, height: 2.7)), with: .color(RGB(hex: "#FFF8DD").color))
+        inner.stroke(SVGPath.path("M\(cx - 5.7) 100Q\(cx - 2.4) 103.3 \(cx + 2) 102"),
+                     with: .color(RGB(hex: "#FFF3D1").opacity(0.65)), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
         if pose.lid > 0.01 {
             // The upper lid slides down over the eye, as `.cat-lid` does.
             var lid = inner
@@ -179,8 +209,9 @@ struct CatFace {
             lid.fill(SVGPath.path("M\(cx - 11) 70H\(cx + 11)V92Q\(cx) 99 \(cx - 11) 92Z"), with: headFill)
             lid.stroke(SVGPath.path("M\(cx + 11) 92Q\(cx) 99 \(cx - 11) 92"), with: .color(ink.color), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
         }
-        context.stroke(eye, with: .color(ink.color), style: StrokeStyle(lineWidth: 1.2))
-        context.stroke(SVGPath.path("M\(cx - 8.5) 90.6A9 10 0 0 1 \(cx + 8.5) 90.6"), with: .color(ink.color), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+        context.stroke(eye, with: .color(ink.color), style: StrokeStyle(lineWidth: 1.35))
+        context.stroke(SVGPath.path("M\(cx - 9.4) 92C\(cx - 8) 81 \(cx + 7.5) 80 \(cx + 9.4) 92"),
+                       with: .color(ink.color), style: StrokeStyle(lineWidth: 2.25, lineCap: .round))
     }
 
     private func drawAccessory(_ context: inout GraphicsContext, accent: RGB, coat: Coat) {
@@ -228,14 +259,23 @@ struct CatFace {
             let bell = Path(ellipseIn: CGRect(x: 85, y: 125.5, width: 10, height: 10))
             context.fill(bell, with: .radialGradient(Gradient(stops: [.init(color: RGB(hex: "#FFF1B0").color, location: 0), .init(color: RGB(hex: "#F6C945").color, location: 0.45), .init(color: RGB(hex: "#C9921F").color, location: 1)]), center: CGPoint(x: 88.6, y: 128.5), startRadius: 0, endRadius: 7.5))
             context.stroke(bell, with: .color(RGB(hex: "#B5891F").color), style: StrokeStyle(lineWidth: 1.2))
-            context.stroke(SVGPath.path("M87.5 132H92.5"), with: .color(RGB(hex: "#8A6614").color), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+            context.stroke(SVGPath.path("M87 130Q90 131 93 130M90 133V135"), with: .color(RGB(hex: "#8A6614").color), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+            context.fill(Path(ellipseIn: CGRect(x: 88.8, y: 131.4, width: 2.4, height: 2.4)), with: .color(RGB(hex: "#8A5614").color))
+            context.fill(Path(ellipseIn: CGRect(x: 87.2, y: 127.6, width: 2.4, height: 2.4)), with: .color(white.opacity(0.8)))
         case "bandana":
-            let cloth = SVGPath.path("M66 120Q90 132 114 120L108 128Q99 146 90 149Q81 146 72 128Z")
-            context.fill(cloth, with: .color(accent.color))
-            context.stroke(cloth, with: .color(.black.opacity(0.18)), style: StrokeStyle(lineWidth: 1.2, lineJoin: .round))
-            for dot in [(84.0, 133.0), (96.0, 133.0), (90.0, 140.0)] {
-                context.fill(Path(ellipseIn: CGRect(x: dot.0 - 1.4, y: dot.1 - 1.4, width: 2.8, height: 2.8)), with: .color(.white.opacity(0.8)))
+            let cloth = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [accent.mix(ink, 0.27).color, accent.color, accent.mix("#932C31", 0.28).color]),
+                startPoint: CGPoint(x: 66, y: 121), endPoint: CGPoint(x: 104, y: 148))
+            for shape in ["M107 125Q117 119 124 122Q119 131 111 130Q119 131 119 139Q109 138 106 129Z", "M66 121Q90 131 114 121L109 129Q102 141 92 147Q90 148 88 147Q78 142 71 129Z"] {
+                let panel = SVGPath.path(shape)
+                context.fill(panel, with: cloth)
+                context.stroke(panel, with: .color(accent.mix(ink, 0.44).color), style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
             }
+            context.fill(SVGPath.path("M68 122Q90 131 112 122L110 127Q90 135 70 127Z"), with: .color(accent.mix(ink, 0.17).color))
+            context.stroke(SVGPath.path("M72 127Q90 134 108 127"), with: .color(RGB(hex: "#FFF3D6").opacity(0.63)), style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+            let thread = RGB(hex: "#FFF7D9")
+            context.stroke(SVGPath.path("M78 133Q84 141 90 144Q96 141 102 133"), with: .color(thread.opacity(0.85)), style: StrokeStyle(lineWidth: 1.1, lineCap: .round, dash: [2, 3]))
+            context.fill(SVGPath.path("M90 131.4Q90 136 94.6 136Q90 136 90 140.6Q90 136 85.4 136Q90 136 90 131.4Z"), with: .color(thread.color))
         default:
             break
         }

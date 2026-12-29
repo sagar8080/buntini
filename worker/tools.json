@@ -1736,7 +1736,7 @@
   },
   "read_calendar": {
     "name": "read_calendar",
-    "description": "Read events for one calendar day, or for a range from day to until, including repeating events. Returns structured start/end times and completeness evidence. When the day isn't known, read the coming weeks with a range rather than only today. To create a new event use add_calendar_event.",
+    "description": "Read events for one calendar day, or for a range from day to until, including repeating events. Returns structured start/end times and completeness evidence. When the day isn't known, read the coming weeks with a range rather than only today. The calendar can be out of date: when the answer rests on an event's time, place or who is coming, also read Mail for a change from the people in it. To create a new event use add_calendar_event.",
     "parameters": {
       "type": "object",
       "properties": {

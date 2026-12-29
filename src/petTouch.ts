@@ -11,15 +11,20 @@ export type Favourite = 'cheeks' | 'chin' | 'ears';
 
 /** The part of the seated cat under a point in its 180 × 180 drawing (Cat.tsx). */
 export function zoneAt(x: number, y: number): Zone | null {
-  if (y >= 149 && y <= 165 && x >= 55 && x <= 125) return 'paws';
-  if (x >= 123 && y > 114 && y <= 164 && x <= 160) return 'tail';
-  if (y >= 40 && y < 70 && x >= 50 && x <= 130 && (x < 80 || x > 100)) return 'ears';
-  if (((x - 90) / 44) ** 2 + ((y - 93) / 36) ** 2 <= 1) {
-    if (y >= 113 && Math.abs(x - 90) <= 16) return 'chin';
-    if (y >= 97 && Math.abs(x - 90) > 16) return 'cheeks';
+  // Cat.tsx raises the head seven units above the shoulders. The paws
+  // and the contact line stay in the body's original coordinates.
+  const faceY = y + 7;
+  const dx = Math.abs(x - 90);
+  if (faceY >= 36 && faceY < 70 && dx >= 10 && dx <= 44) return 'ears';
+  if (faceY >= 51 && faceY < 58 && dx <= 7) return 'head';
+  if ((dx / 44) ** 2 + ((faceY - 93) / 36) ** 2 <= 1) {
+    if (faceY >= 113 && dx <= 16) return 'chin';
+    if (faceY >= 97 && dx > 16) return 'cheeks';
     return 'head';
   }
-  if (y >= 122 && y <= 164 && x >= 56 && x <= 124) return Math.abs(x - 90) <= 16 ? 'chest' : 'back';
+  if (y <= 165 && ((y >= 149 && dx <= 26) || (y >= 153 && dx <= 35))) return 'paws';
+  if (y >= 114 && y <= 162 && dx <= (y < 132 ? 31 : 38)) return dx <= 16 ? 'chest' : 'back';
+  if (x >= 128 && x <= 159 && y >= 116 && y <= 161 && (y >= 143 || x >= 133)) return 'tail';
   return null;
 }
 

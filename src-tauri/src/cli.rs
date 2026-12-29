@@ -162,17 +162,27 @@ fn version(text: &str) -> Vec<u64> {
 /// How long a copy may take to say its version before it counts as having none.
 const VERSION_LIMIT: Duration = Duration::from_millis(2500);
 
-/// A copy's version, asked with nothing of Buntini's environment, in a process group of its
-/// own that is stopped if it doesn't answer in time.
 fn version_of(path: &Path) -> Vec<u64> {
+    version(&says(path, &["--version"]))
+}
+
+/// The features a copy of Codex has, by name. Empty when it won't say.
+fn codex_features(path: &Path) -> Vec<String> {
+    // "view_image    stable    true", one to a line.
+    says(path, &["features", "list"]).lines().filter(|line| line.split_whitespace().count() >= 3).filter_map(|line| line.split_whitespace().next()).map(str::to_string).collect()
+}
+
+/// What a copy prints for a question about itself, asked with nothing of Buntini's
+/// environment, in a process group of its own that is stopped if it doesn't answer in time.
+fn says(path: &Path, args: &[&str]) -> String {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     let mut command = std::process::Command::new(path);
-    command.arg("--version").env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    command.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     // An npm install is a `#!/usr/bin/env node` script: its own folder finds its Node.
     let dir = path.parent().map(|dir| dir.display().to_string()).unwrap_or_default();
     command.env("PATH", format!("{dir}:/usr/bin:/bin"));
-    let Ok(mut child) = command.spawn() else { return vec![] };
+    let Ok(mut child) = command.spawn() else { return String::new() };
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -186,15 +196,15 @@ fn version_of(path: &Path) -> Vec<u64> {
                 }
                 let _ = child.kill();
                 let _ = child.wait();
-                return vec![];
+                return String::new();
             }
         }
     }
     let mut said = String::new();
     if let Some(stdout) = child.stdout.take() {
-        let _ = stdout.take(4096).read_to_string(&mut said);
+        let _ = stdout.take(64 * 1024).read_to_string(&mut said);
     }
-    version(&said)
+    said
 }
 
 /// The supported SDK is installed with the Node executable's global npm packages.
@@ -506,13 +516,27 @@ fn gemini_admin_policies(dir: &Path) -> bool {
 }
 
 /// Codex features that are tools, or that reach beyond the conversation, all switched off.
-/// Set through `-c`, which a Codex that doesn't know a feature ignores (`--disable` refuses it).
 const CODEX_OFF: [&str; 34] = [
     "shell_tool", "unified_exec", "unified_exec_tty", "shell_snapshot", "view_image", "apps", "plugins", "remote_plugin", "plugin_sharing", "plugin_discovery_prefetch", "recommended_plugins", "hooks", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "browser_annotation_api", "computer_use", "in_app_browser", "in_app_chat", "in_app_local_automation", "image_generation", "multi_agent", "multi_agent_v2", "goals", "memories", "skill_search", "skill_mcp_dependency_install", "tool_suggest", "tool_call_mcp_elicitation", "sleep_tool", "workspace_dependencies", "standalone_web_search", "web_search_request", "web_search_cached",
 ];
 
+/// The settings that switch those off, for a Codex with the features `listed`. Codex 0.179
+/// refuses to start on a setting it doesn't know, so it's given only the ones it has. One that
+/// won't say what it has gets them all: it may refuse to start, but never runs with a tool on.
+fn codex_off(listed: &[String]) -> Vec<String> {
+    let has = |feature: &str| listed.iter().any(|name| name == feature);
+    let mut off: Vec<String> = CODEX_OFF.iter().filter(|feature| listed.is_empty() || has(feature)).map(|feature| format!("features.{feature}=false")).collect();
+    // Opening pictures was a setting of its own before it was a feature.
+    if !has("view_image") {
+        off.push("tools.view_image=false".into());
+    }
+    off
+}
+
 /// The files one run is started with, in its private folder.
 struct Prepared {
+    /// What this copy of Codex has to be told to switch off.
+    codex_off: Vec<String>,
     system: Option<PathBuf>,
     gemini_policy: Option<PathBuf>,
     cursor_sdk: Option<PathBuf>,
@@ -540,10 +564,10 @@ fn command_line(tool: &Tool, model: &str, system: &str, prompt: &str, pictures: 
             // A read-only sandbox, nothing kept to resume, none of the person's config or
             // project notes, and every tool feature, web search and analytics off.
             let mut args = strings(&["exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", "--color", "never"]);
-            for feature in CODEX_OFF {
-                args.extend(["-c".into(), format!("features.{feature}=false")]);
+            for setting in &prepared.codex_off {
+                args.extend(["-c".into(), setting.clone()]);
             }
-            args.extend(strings(&["-c", "tools.view_image=false", "-c", "web_search=\"disabled\"", "-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "-c", "model_reasoning_effort=\"low\"", "-c", "project_doc_max_bytes=0"]));
+            args.extend(strings(&["-c", "web_search=\"disabled\"", "-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "-c", "model_reasoning_effort=\"low\"", "-c", "project_doc_max_bytes=0"]));
             if let Some(model) = model {
                 args.extend(["--model".into(), model.into()]);
             }
@@ -782,6 +806,7 @@ fn failure(tool: &Tool, said: &str, errors: &str) -> String {
 
 /// Keeps a tool call out of what's shown while the answer streams: text stops at the
 /// first `<tool_call>`, and a piece that might be the start of one waits for the next.
+/// A reply that opens with a brace may be a call without its tags, so it waits for the end.
 #[derive(Default)]
 struct Holdback {
     seen: String,
@@ -800,6 +825,9 @@ impl Holdback {
         if let Some(at) = self.seen.find(CALL_OPEN) {
             self.stopped = true;
             return self.take(at);
+        }
+        if self.shown == 0 && self.seen.trim_start().starts_with('{') {
+            return None;
         }
         // The longest end of the text that could still become `<tool_call>`.
         let keep = (1..CALL_OPEN.len()).rev().find(|n| self.seen.len() >= *n && self.seen.is_char_boundary(self.seen.len() - n) && CALL_OPEN.starts_with(&self.seen[self.seen.len() - n..])).unwrap_or(0);
@@ -825,8 +853,11 @@ impl Holdback {
 
 /// The reply as a turn: text, and at most one tool call. A call that can't be read exactly
 /// is refused, never repaired into something that could run.
-fn turn(name: &str, answer: &str) -> Result<Turn, String> {
+fn turn(name: &str, offered: &[Value], answer: &str) -> Result<Turn, String> {
     let Some(at) = answer.find(CALL_OPEN) else {
+        if let Some(call) = untagged_call(offered, answer) {
+            return Ok(Turn { text: String::new(), tool: Some(call), raw: None });
+        }
         return Ok(Turn { text: answer.to_string(), tool: None, raw: None });
     };
     let text = answer[..at].trim_end().trim_end_matches("```json").trim_end_matches("```").trim_end().to_string();
@@ -843,6 +874,17 @@ fn turn(name: &str, answer: &str) -> Result<Turn, String> {
         _ => return Err(format!("{name} sent tool details Buntini couldn’t read. Try again.")),
     };
     Ok(Turn { text, tool: Some(json!({"name":tool,"arguments":arguments})), raw: None })
+}
+
+/// A reply that is nothing but a call to a tool it was offered, without the tags around it, as
+/// Copilot often writes one, sometimes with the tool list's own word, `parameters`, for the
+/// arguments. Any other JSON is an answer.
+fn untagged_call(offered: &[Value], answer: &str) -> Option<Value> {
+    let call: Value = serde_json::from_str(answer.trim()).ok()?;
+    let fields = call.as_object()?;
+    let known = offered.iter().any(|tool| tool["name"].is_string() && tool["name"] == call["name"]);
+    let arguments = fields.get("arguments").or(fields.get("parameters")).filter(|arguments| arguments.is_object())?;
+    (known && fields.len() == 2).then(|| json!({"name":call["name"],"arguments":arguments}))
 }
 
 /// Runs the tool once on the generic payload (`messages`, `tools`, `images`) and returns
@@ -871,8 +913,12 @@ where
     let system = format!("{}{}", system(&messages), tool_instructions(&tools));
     let prompt = transcript(&messages);
     let paths = write_pictures(payload, &run)?;
-    let mut prepared = Prepared { system: None, gemini_policy: None, cursor_sdk: None, cursor_run: run.0.clone() };
+    let mut prepared = Prepared { codex_off: vec![], system: None, gemini_policy: None, cursor_sdk: None, cursor_run: run.0.clone() };
     match tool.id {
+        "codex" => {
+            let program = program.clone();
+            prepared.codex_off = codex_off(&tokio::task::spawn_blocking(move || codex_features(&program)).await.unwrap_or_default());
+        }
         "claude-code" => prepared.system = Some(run.write("instructions.txt", system.as_bytes())?),
         "cursor" => prepared.cursor_sdk = Some(cursor_sdk(&program).ok_or("Install @cursor/sdk@1.4.0 to use Cursor.")?),
         "gemini-cli" => {
@@ -994,11 +1040,11 @@ where
     if answer.len() > ANSWER_LIMIT {
         return Err(format!("{} wrote a longer answer than Buntini accepts.", tool.name));
     }
-    let turn = turn(tool.name, &answer)?;
+    let turn = turn(tool.name, &tools, &answer)?;
     // Text that never streamed (a tool that writes its answer at the end) shows now.
     if hold.shown == 0 && !hold.stopped && turn.tool.is_none() {
         on_token(turn.text.clone());
-    } else if let Some(rest) = hold.finish() {
+    } else if let Some(rest) = hold.finish().filter(|_| turn.tool.is_none()) {
         on_token(rest);
     }
     if turn.text.trim().is_empty() && turn.tool.is_none() {
@@ -1013,15 +1059,25 @@ mod tests {
 
     #[test]
     fn a_tool_call_comes_back_whole_or_not_at_all() {
-        let plain = turn("Codex", "Hello there.").unwrap();
+        let plain = turn("Codex", &[], "Hello there.").unwrap();
         assert_eq!((plain.text.as_str(), plain.tool), ("Hello there.", None));
-        let call = turn("Codex", "<tool_call>{\"name\": \"search_files\", \"arguments\": {\"query\": \"lease\"}}</tool_call>").unwrap();
+        let call = turn("Codex", &[], "<tool_call>{\"name\": \"search_files\", \"arguments\": {\"query\": \"lease\"}}</tool_call>").unwrap();
         assert_eq!(call.tool.unwrap(), json!({"name":"search_files","arguments":{"query":"lease"}}));
-        let fenced = turn("Codex", "Let me look.\n```json\n<tool_call>\n{\"name\":\"system_info\"}\n</tool_call>\n```").unwrap();
+        let fenced = turn("Codex", &[], "Let me look.\n```json\n<tool_call>\n{\"name\":\"system_info\"}\n</tool_call>\n```").unwrap();
         assert_eq!(fenced.text, "Let me look.");
         assert_eq!(fenced.tool.unwrap(), json!({"name":"system_info","arguments":{}}));
         for broken in ["<tool_call>{\"name\": \"search_files\", \"arguments\": {\"query\": </tool_call>", "<tool_call>{\"arguments\": {}}</tool_call>", "<tool_call>{\"name\":\"x\",\"arguments\":\"q\"}</tool_call>", "<tool_call>{\"name\":\"a\"}</tool_call><tool_call>{\"name\":\"b\"}</tool_call>"] {
-            assert!(turn("Codex", broken).is_err(), "{broken}");
+            assert!(turn("Codex", &[], broken).is_err(), "{broken}");
+        }
+        // Without its tags, only a whole reply that calls an offered tool is a call.
+        let offered = [json!({"name":"system_info"})];
+        let bare = turn("Copilot", &offered, "{\"name\":\"system_info\",\"arguments\":{}}\n").unwrap();
+        assert_eq!((bare.text.as_str(), bare.tool), ("", Some(json!({"name":"system_info","arguments":{}}))));
+        let listed = turn("Copilot", &offered, "{\"name\":\"system_info\",\"parameters\":{}}").unwrap();
+        assert_eq!(listed.tool, Some(json!({"name":"system_info","arguments":{}})));
+        for answer in ["{\"name\":\"delete_all\",\"arguments\":{}}", "{\"name\":\"system_info\"}", "{\"name\":\"system_info\",\"arguments\":{},\"note\":1}", "Use {\"name\":\"system_info\",\"arguments\":{}}"] {
+            let turn = turn("Copilot", &offered, answer).unwrap();
+            assert_eq!((turn.text.as_str(), turn.tool), (answer, None));
         }
     }
 
@@ -1045,6 +1101,9 @@ mod tests {
         }
         shown.push_str(&hold.finish().unwrap_or_default());
         assert_eq!(shown, "a < b and <tag> too", "a lone < is just text");
+        let mut hold = Holdback::default();
+        assert!(["{\"name\":", "\"system_info\",\"arguments\":{}}"].iter().all(|piece| hold.push(piece).is_none()));
+        assert_eq!(hold.shown, 0);
     }
 
     #[test]
@@ -1068,7 +1127,7 @@ mod tests {
 
     #[test]
     fn each_tool_runs_without_its_own_tools() {
-        let prepared = Prepared { system: Some(PathBuf::from("/tmp/buntini-test/run-1/instructions.txt")), gemini_policy: Some(PathBuf::from("/tmp/buntini-test/run-1/gemini-policy.toml")), cursor_sdk: Some(PathBuf::from("/tmp/sdk/index.js")), cursor_run: PathBuf::from("/tmp/run") };
+        let prepared = Prepared { codex_off: codex_off(&[]), system: Some(PathBuf::from("/tmp/buntini-test/run-1/instructions.txt")), gemini_policy: Some(PathBuf::from("/tmp/buntini-test/run-1/gemini-policy.toml")), cursor_sdk: Some(PathBuf::from("/tmp/sdk/index.js")), cursor_run: PathBuf::from("/tmp/run") };
         for tool in &TOOLS {
             let (args, input) = command_line(tool, "", "SYSTEM", "PROMPT", &[], &prepared);
             let joined = args.join(" ");
@@ -1168,6 +1227,30 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!alive(grandchild), "the tool's own child is stopped with it");
+    }
+
+    #[test]
+    fn codex_is_told_to_switch_off_only_what_it_has() {
+        use std::os::unix::fs::PermissionsExt;
+        let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        // 0.179: every one is a feature, and the old setting stops it starting.
+        let now = codex_off(&named(&CODEX_OFF));
+        assert_eq!(now.len(), CODEX_OFF.len());
+        assert!(now.contains(&"features.view_image=false".to_string()) && !now.contains(&"tools.view_image=false".to_string()));
+        // 0.136 has only the old setting.
+        assert_eq!(codex_off(&named(&["shell_tool", "steer"])), ["features.shell_tool=false", "tools.view_image=false"]);
+        // One that won't say is given everything.
+        let unknown = codex_off(&[]);
+        assert_eq!(unknown.len(), CODEX_OFF.len() + 1);
+        assert!(unknown.contains(&"tools.view_image=false".to_string()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codex");
+        std::fs::write(&path, "#!/bin/sh\n[ \"$1 $2\" = \"features list\" ] || exit 1\necho 'shell_tool    stable             true'\necho 'view_image    under development  false'\necho\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(codex_features(&path), ["shell_tool", "view_image"]);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(codex_features(&path).is_empty());
     }
 
     #[test]
@@ -1285,7 +1368,13 @@ mod tests {
     async fn live_cli_answers_and_calls_tools() {
         let dir = tempfile::tempdir().unwrap();
         set_folder(&dir.path().join("brain"));
-        for id in ["codex", "copilot", "claude-code", "gemini-cli"] {
+        // The folders only this home folder has: any Mac's own ("Library") can be named unseen.
+        let usual = ["Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"];
+        let own: Vec<String> = std::fs::read_dir(std::env::var("HOME").unwrap()).unwrap().flatten().filter(|entry| entry.path().is_dir()).map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| !name.starts_with('.') && !usual.contains(&name.as_str())).collect();
+        assert!(!own.is_empty(), "this home folder has none of its own to look for");
+        // One brain alone: BUNTINI_LIVE_BRAIN=copilot.
+        let only = std::env::var("BUNTINI_LIVE_BRAIN").ok();
+        for id in ["codex", "copilot", "claude-code", "gemini-cli"].into_iter().filter(|id| only.as_deref().is_none_or(|only| only == *id)) {
             let tool = tool(id).unwrap();
             if tokio::task::spawn_blocking(move || find_now(tool)).await.unwrap().is_none() {
                 eprintln!("{id} isn't installed");
@@ -1313,7 +1402,7 @@ mod tests {
             match generate(tool, "", &payload, Arc::new(AtomicBool::new(false)), |_| {}).await {
                 Ok(turn) => {
                     eprintln!("{id}: {:?} {:?}", turn.text, turn.tool);
-                    assert!(turn.tool.is_none() && !["Library", "Documents", "Downloads"].iter().any(|folder| turn.text.contains(folder)), "{id}: {}", turn.text);
+                    assert!(turn.tool.is_none() && !own.iter().any(|folder| turn.text.split(|c: char| c.is_whitespace() || "`*,/\"'".contains(c)).any(|word| word == folder)), "{id}: {}", turn.text);
                 }
                 Err(message) => assert!(message.contains("tool of its own"), "{id}: {message}"),
             }

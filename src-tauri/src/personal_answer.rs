@@ -286,6 +286,46 @@ impl IndexHits {
         found
     }
 
+    /// The titles of emails that name an event the question is about: the question's words that a
+    /// calendar record holds are all in the email's own title too ("Book club moved").
+    pub fn mail_naming_events(&self) -> Vec<String> {
+        let asked = |held: &[usize]| -> Vec<usize> { held.iter().copied().filter(|at| self.words.get(*at).is_some_and(|word| !WHEN.contains(&word.0.as_str()))).collect() };
+        let events: Vec<Vec<usize>> = self.matches.iter().filter(|(app, _)| app == "calendar").map(|(_, held)| asked(held)).filter(|held| !held.is_empty()).collect();
+        let mut found: Vec<String> = Vec::new();
+        for ((app, held), title) in self.matches.iter().zip(&self.titles) {
+            if app != "mail" {
+                continue;
+            }
+            let titled: Vec<String> = title.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_string).collect();
+            let in_title = |at: &usize| self.words.get(*at).is_some_and(|(word, _)| titled.iter().any(|seen| seen == word || seen.strip_suffix('s') == Some(word) || word.strip_suffix('s') == Some(seen.as_str())));
+            if events.iter().any(|event| event.iter().all(|at| held.contains(at) && in_title(at))) && !found.contains(title) {
+                found.push(title.clone());
+            }
+        }
+        found
+    }
+
+    /// The titles of emails from someone the question names: a plan with Percy can be changed by an
+    /// email from him that doesn't name the event ("Leave").
+    pub fn mail_from_named(&self) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        for ((app, held), title) in self.matches.iter().zip(&self.titles) {
+            // An index title opens with the sender's name.
+            let sender: Vec<String> = title.to_lowercase().split(|c: char| !c.is_alphanumeric()).take(2).map(str::to_string).collect();
+            let from = held.iter().filter_map(|at| self.words.get(*at)).any(|(word, name)| *name && sender.contains(word));
+            if app == "mail" && from && !found.contains(title) {
+                found.push(title.clone());
+            }
+        }
+        found
+    }
+
+    /// The apps of the records holding at least `least` of the names the question gives at once
+    /// ("Dunmore" and "Ferrow" in one email).
+    pub fn names_together(&self, least: usize) -> Vec<String> {
+        self.apps(|held| held.iter().filter(|at| self.words.get(**at).is_some_and(|word| word.1)).count() >= least)
+    }
+
     /// The apps of the records holding at least `least` of the question's words at once.
     pub fn held_together(&self, least: usize) -> Vec<String> {
         self.apps(|held| held.iter().filter(|at| self.words.get(**at).is_some_and(|word| !WHEN.contains(&word.0.as_str()))).count() >= least)
@@ -367,7 +407,12 @@ pub fn closest(goal: &str, reads: &[&Step]) -> String {
         return picked(reads, &[]);
     }
     let top: Vec<String> = ranked.iter().take(CLOSEST).map(|(.., number)| (*number).clone()).collect();
-    format!("I didn’t find an exact match. Closest:\n\n{}", picked(reads, &top))
+    nearest(reads, &top)
+}
+
+/// Records near what was asked, said to be only that.
+fn nearest(reads: &[&Step], picks: &[String]) -> String {
+    format!("I didn’t find an exact match. Closest:\n\n{}", picked(reads, picks))
 }
 
 const CLOSE_EXCERPT: usize = 160;
@@ -657,6 +702,10 @@ pub fn from_pick(goal: &str, reads: &[&Step], reply: &str, today: chrono::NaiveD
         return None;
     }
     ids.sort_by_key(|id| id.parse::<usize>().unwrap_or(usize::MAX));
+    let chosen: Vec<&Value> = records.iter().filter(|(number, ..)| ids.contains(number)).map(|(_, record, _)| *record).collect();
+    if only_shares_a_name(goal, &chosen) {
+        return Some(nearest(reads, &ids));
+    }
     // Several asked of a day or a list that was read whole: that read is what's asked about.
     let whole = several && ids.len() < records.len() && reads.iter().all(|step| step.tool != "read_mail");
     let shown = if whole { everything(reads) } else { picked(reads, &ids) };
@@ -812,8 +861,8 @@ pub fn parse_source(reply: &str) -> Option<Option<String>> {
 }
 
 const COMMON: &[&str] = &[
-    "about", "after", "all", "and", "any", "anyone", "anything", "appointment", "appointments", "are", "available", "back", "been", "before", "busy", "buntini", "but", "calendar", "can", "check", "could", "did", "does", "due",
-    "email", "emailed", "emails", "event", "events", "ever", "first", "for", "free", "one", "called", "named", "titled", "actually", "wise", "gotta", "pressing", "opened", "hasn't", "haven't", "havent", "friday", "from", "get", "got", "had", "has", "have", "hey", "how", "inbox", "forget", "give", "looking", "much", "read", "something", "still", "just", "last", "latest", "left", "meet", "happening", "coming", "seeing", "done", "newest", "list", "look", "mail", "mailed", "many", "meeting",
+    "about", "add", "after", "all", "and", "any", "anyone", "anything", "appointment", "appointments", "are", "available", "back", "been", "before", "busy", "buntini", "but", "calendar", "can", "check", "could", "did", "does", "due",
+    "email", "emailed", "emails", "event", "events", "ever", "first", "for", "free", "one", "called", "named", "titled", "actually", "wise", "gotta", "pressing", "opened", "hasn't", "haven't", "havent", "friday", "from", "get", "got", "had", "has", "have", "hey", "how", "inbox", "forget", "give", "looking", "much", "read", "something", "still", "just", "last", "latest", "left", "meet", "happening", "coming", "seeing", "done", "newest", "list", "look", "mail", "mailed", "make", "many", "meeting",
     "meetings", "message", "messages", "monday", "need", "new", "next", "not", "now", "please", "plans", "recent", "overdue", "plate", "remind", "reminder", "reminders", "reply", "replied", "said", "saturday", "say", "says", "schedule", "send", "sent",
     "show", "someone", "stuff", "sunday", "task", "tasks", "tell", "that", "the", "thing", "things", "to-do", "to-dos", "todos", "there", "this", "thursday", "today", "todo", "tomorrow", "tonight", "tuesday", "unread", "urgent", "important", "interesting", "matters", "matter", "attention", "worry", "critical", "priority", "needs", "was", "wednesday", "week", "weekend", "were", "what", "whats", "when", "where",
     "which", "who", "whom", "why", "will", "with", "write", "wrote", "yesterday", "yet", "you", "your",
@@ -953,18 +1002,24 @@ fn stem(word: &str) -> &str {
     word
 }
 
+/// What a record says, for finding a question's words in it. Who's going to an event is part of
+/// it: "nothing on your calendar mentions “hana”" was said beside two events with Hana.
+fn searched_text(record: &Value) -> String {
+    let people = record["attendees"].as_array().into_iter().flatten();
+    ["title", "location", "subject", "sender", "list", "excerpt"].iter().map(|name| &record[*name]).chain(people).filter_map(Value::as_str).collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 /// Whether a record has one of the question's words, a part of a hyphenated one ("stand" of
 /// "stand-up"), or a word with the same stem.
 fn shares_a_stem(words: &[String], record: &Value) -> bool {
-    let field = |name: &str| record[name].as_str().unwrap_or_default().to_lowercase();
-    let text = ["title", "location", "subject", "sender", "list", "excerpt"].iter().map(|name| field(name)).collect::<Vec<_>>().join(" ");
+    let text = searched_text(record);
     let stems: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|token| token.chars().count() >= 3).map(stem).collect();
     words.iter().flat_map(|word| word.split(|c: char| !c.is_alphanumeric())).filter(|part| part.chars().count() >= 3).any(|part| stems.contains(&stem(part)))
 }
 
 fn word_hits(words: &[String], record: &Value, loose: bool) -> usize {
     let field = |name: &str| record[name].as_str().unwrap_or_default().to_lowercase();
-    let text = ["title", "location", "subject", "sender", "list", "excerpt"].iter().map(|name| field(name)).collect::<Vec<_>>().join(" ");
+    let text = searched_text(record);
     let found: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
     let sender = field("sender");
     let names: Vec<&str> = sender.split(|c: char| !c.is_alphanumeric()).collect();
@@ -1153,7 +1208,11 @@ pub fn reads<'a>(goal: &str, steps: &'a [Step]) -> Option<Vec<&'a Step>> {
     let finished: Vec<&Step> = steps.iter().filter(|step| step.state == "succeeded").collect();
     let only_reads = !finished.is_empty()
         && finished.iter().all(|step| !step.effect && SOURCES.contains(&step.tool.as_str()) && step.evidence.as_ref().is_some_and(|evidence| evidence["records"].is_array()));
-    (only_reads && !wants_writing(goal)).then_some(finished)
+    (only_reads && !wants_writing(goal)).then(|| {
+        // A guest's email is quoted beside the answer (`with_changes`), never picked as one.
+        let events = events_read(&finished);
+        finished.iter().copied().filter(|step| guest_read(step, &events).is_none()).collect()
+    })
 }
 
 /// The finished reads, when reading Mail, Calendar or Reminders is all that happened: what a
@@ -1162,7 +1221,40 @@ pub fn only_reads(steps: &[Step]) -> Option<Vec<&Step>> {
     let finished: Vec<&Step> = steps.iter().filter(|step| step.state == "succeeded").collect();
     let only_reads = !finished.is_empty()
         && finished.iter().all(|step| !step.effect && SOURCES.contains(&step.tool.as_str()) && step.evidence.as_ref().is_some_and(|evidence| evidence["records"].is_array()));
-    only_reads.then_some(finished)
+    only_reads.then(|| without_idle_guest_mail(finished))
+}
+
+fn events_read<'a>(reads: &[&'a Step]) -> Vec<&'a Value> {
+    numbered(reads).into_iter().filter(|(_, _, step)| step.tool == "read_calendar").map(|(_, event, _)| event).collect()
+}
+
+/// The events a read of a guest's emails (`guest_mail_read`) was for; None for any other read.
+fn guest_read<'a>(step: &Step, events: &[&'a Value]) -> Option<Vec<&'a Value>> {
+    let guest = step.arguments["query"].as_str().filter(|_| step.tool == "read_mail")?;
+    let theirs: Vec<&Value> = events.iter().copied().filter(|event| guests(event).any(|name| name == guest)).collect();
+    (!theirs.is_empty()).then_some(theirs)
+}
+
+/// The reads without a guest's emails that change nothing: they were read only to see whether
+/// the event still stands.
+fn without_idle_guest_mail(reads: Vec<&Step>) -> Vec<&Step> {
+    let events = events_read(&reads);
+    reads.iter().copied().filter(|step| guest_read(step, &events).is_none_or(|theirs| theirs.iter().any(|event| mail_changing(event, &numbered(&[step])).is_some()))).collect()
+}
+
+/// An answer that shows events, with any guest's email that may change one of them quoted under it.
+pub fn with_changes(answer: String, steps: &[Step]) -> String {
+    let finished: Vec<&Step> = steps.iter().filter(|step| step.state == "succeeded").collect();
+    let events = events_read(&finished);
+    let mut answer = answer;
+    for step in &finished {
+        let shown = guest_read(step, &events).into_iter().flatten().filter(|event| answer.contains(&plain(event["title"].as_str().unwrap_or_default())));
+        let quote = shown.filter_map(|event| mail_changing(event, &numbered(&[step])).map(|(_, mail)| mail_with_opening(mail))).next();
+        if let Some(quote) = quote.filter(|quote| !answer.contains(quote.as_str())) {
+            answer += &format!("\n\n{quote}");
+        }
+    }
+    answer
 }
 
 /// A kind of detail a question asks for by name, and whether a record's text shows one.
@@ -1247,6 +1339,23 @@ pub fn detail_missing(goal: &str, reads: &[&Step]) -> Option<String> {
     Some(format!("{lead}\n\n{}", picked(reads, &about)))
 }
 
+/// The words that say what a question is about: not when, not the app, and not what a record has
+/// rather than what it's about ("which reminders don't have a due date").
+fn subject_words(goal: &str) -> Vec<String> {
+    const FIELDS: [&str; 26] = ["date", "dates", "time", "times", "day", "title", "titles", "name", "names", "location", "place", "where", "note", "notes", "number", "amount", "price", "cost", "link", "address", "sender", "subject", "length", "long", "order", "line"];
+    question_words(goal).into_iter().filter(|word| !WHEN.contains(&word.as_str()) && !FIELDS.contains(&word.as_str()) && apps_named(word).is_empty()).collect()
+}
+
+/// Whether records share only a name with a question. "When is Kit's swimming lesson" was
+/// answered "from 15:45 to 16:15" from Kit's parent-teacher meeting, the one event of Kit's with
+/// a time: nothing in it is about swimming or a lesson.
+fn only_shares_a_name(goal: &str, records: &[&Value]) -> bool {
+    let names: Vec<String> = index_words(goal).into_iter().filter(|(_, name)| *name).map(|(word, _)| word).collect();
+    let about: Vec<String> = subject_words(goal).into_iter().filter(|word| !names.contains(word)).collect();
+    let named = records.iter().any(|record| word_hits(&names, record, true) > 0);
+    named && !about.is_empty() && !records.iter().any(|record| word_hits(&about, record, true) > 0 || shares_a_stem(&about, record))
+}
+
 /// "No reminder mentions “library”": when none of the records read holds any of the words
 /// the question is about, which is a plain answer, never a nearby record offered as one.
 /// Only where the reads looked through everything that could hold them. Mail's own search
@@ -1254,9 +1363,7 @@ pub fn detail_missing(goal: &str, reads: &[&Step]) -> Option<String> {
 /// every body) must find none of the question's words in Mail either.
 pub fn not_there(goal: &str, reads: &[&Step], index: &IndexHits) -> Option<String> {
     let goal = &crate::task_contract::spelled(goal);
-    // What a record has rather than what it's about: "which reminders don't have a due date".
-    const FIELDS: [&str; 26] = ["date", "dates", "time", "times", "day", "title", "titles", "name", "names", "location", "place", "where", "note", "notes", "number", "amount", "price", "cost", "link", "address", "sender", "subject", "length", "long", "order", "line"];
-    let words: Vec<String> = question_words(goal).into_iter().filter(|word| !WHEN.contains(&word.as_str()) && !FIELDS.contains(&word.as_str()) && apps_named(word).is_empty()).collect();
+    let words = subject_words(goal);
     if words.is_empty() || reads.is_empty() || reads.iter().any(|step| step.tool != reads[0].tool) {
         return None;
     }
@@ -1285,10 +1392,13 @@ pub fn not_there(goal: &str, reads: &[&Step], index: &IndexHits) -> Option<Strin
         _ => "No reminder",
     };
     let named = words.iter().take(3).map(|word| format!("“{}”", plain(word))).collect::<Vec<_>>().join(" or ");
-    let span = match tool {
-        "read_mail" => " from the last four months",
-        "read_calendar" => reads.iter().find_map(|step| step.evidence.as_ref()?["scope"]["until"].as_str()).map_or("", |_| " in the days I read"),
-        _ => "",
+    // One day read speaks for that day alone.
+    let scope = |name: &str| reads.iter().find_map(|step| step.evidence.as_ref()?["scope"][name].as_str());
+    let span = match (tool, scope("until"), scope("day")) {
+        ("read_mail", ..) => " from the last four months".to_string(),
+        ("read_calendar", None, Some(day)) if reads.len() == 1 => format!(" for {}", day_label(day)),
+        ("read_calendar", ..) => " in the days I read".to_string(),
+        _ => String::new(),
     };
     Some(format!("{thing}{span} mentions {named}."))
 }
@@ -1467,6 +1577,12 @@ pub fn direct_answer(goal: &str, reads: &[&Step], now: chrono::NaiveDateTime) ->
     let holding = |words: &[String]| -> Vec<String> { records.iter().filter(|(_, record, _)| word_hits(words, record, true) > 0).map(|(number, ..)| number.clone()).collect() };
     let (by_name, by_word) = (holding(&names), holding(&asked));
     let mail = reads.iter().any(|step| step.tool == "read_mail");
+    // Tess's dentist appointment isn't her piano recital, though it's the one event of hers.
+    if let ([one], false, false) = (by_name.as_slice(), mail, asks_for_several(goal)) {
+        if records.iter().any(|(number, record, _)| number == one && only_shares_a_name(goal, &[*record])) {
+            return Some(nearest(reads, std::slice::from_ref(one)));
+        }
+    }
     if !asks_for_several(goal) {
         match (by_name.as_slice(), by_word.as_slice()) {
             ([one], _) if !mail || by_word.iter().all(|number| number == one) => return Some(picked(reads, std::slice::from_ref(one))),
@@ -1652,7 +1768,10 @@ fn event_line(record: &Value, with_day: bool, with_length: bool) -> String {
     let day = if with_day { format!("{} ", moment(field("startLocal").get(..10).unwrap_or_default())) } else { String::new() };
     let place = field("location");
     let place = if place.trim().is_empty() { String::new() } else { format!(" · {}", plain(place)) };
-    format!("- **{day}{time}**: {}{place}", plain(field("title")))
+    // Who else is going, on the events picked for the question; a whole day's list stays short.
+    let people: Vec<&str> = record["attendees"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|name| !name.trim().is_empty()).collect();
+    let with = if with_length && !people.is_empty() { format!(" · with {}", plain(&people.join(", "))) } else { String::new() };
+    format!("- **{day}{time}**: {}{place}{with}", plain(field("title")))
 }
 
 fn reminder_line(record: &Value) -> String {
@@ -1798,12 +1917,24 @@ pub fn picked(reads: &[&Step], picks: &[String]) -> String {
     }
     let days = reads.iter().filter(|step| step.tool == "read_calendar").count();
     let mut parts: Vec<String> = Vec::new();
-    for (_, record, step) in &chosen {
+    // An email that may change a picked event comes right under it: "book club starts at 19:15
+    // this month" was sent after the calendar's 18:30, which alone would state the old time.
+    let changing: Vec<(&str, &str, &Value)> = chosen.iter().filter(|(_, _, step)| step.tool == "read_calendar").filter_map(|(number, record, _)| mail_changing(record, &records).map(|(mail, found)| (number.as_str(), mail, found))).collect();
+    let mut shown: Vec<&str> = Vec::new();
+    for (number, record, step) in &chosen {
         match step.tool.as_str() {
-            "read_mail" => parts.push(mail_with_opening(record)),
+            "read_mail" => {
+                if !changing.iter().any(|(_, mail, _)| mail == number) {
+                    parts.push(mail_with_opening(record));
+                }
+            }
             "read_calendar" => {
                 let with_day = days > 1 || step.evidence.as_ref().is_some_and(|evidence| evidence["scope"]["day"].is_string());
                 parts.push(event_line(record, with_day, true));
+                if let Some((_, mail, found)) = changing.iter().find(|(event, mail, _)| event == number && !shown.contains(mail)) {
+                    shown.push(mail);
+                    parts.push(mail_with_opening(found));
+                }
             }
             _ => parts.push(reminder_line(record)),
         }
@@ -1820,6 +1951,54 @@ pub fn picked(reads: &[&Step], picks: &[String]) -> String {
         answer += &format!("\n\n{partly}");
     }
     answer
+}
+
+fn guests(event: &Value) -> impl Iterator<Item = &str> {
+    event["attendees"].as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// The read of a guest's emails an answer about an event still needs: the calendar said 10:00
+/// after the plumber had written to say 14:00. Only for the events the question is about, and
+/// only guests `wrote` says have an email.
+pub fn guest_mail_read(goal: &str, steps: &[Step], wrote: impl Fn(&str) -> bool) -> Option<(&'static str, Value)> {
+    const EVENTS: usize = 2;
+    const GUESTS: usize = 2;
+    if steps.iter().any(|step| step.state != "succeeded" || !SOURCES.contains(&step.tool.as_str())) {
+        return None;
+    }
+    let read: Vec<&Step> = steps.iter().collect();
+    let records = numbered(&read);
+    let words = question_words(goal);
+    let events: Vec<(usize, &Value)> = records.iter().filter(|(_, _, step)| step.tool == "read_calendar").map(|(_, record, _)| (word_hits(&words, record, true), *record)).filter(|(hits, _)| *hits > 0).collect();
+    let best = events.iter().map(|(hits, _)| *hits).max()?;
+    let about: Vec<&Value> = events.into_iter().filter(|(hits, _)| *hits == best).map(|(_, record)| record).collect();
+    if about.len() > EVENTS {
+        return None;
+    }
+    let have = |guest: &str| records.iter().any(|(_, record, step)| step.tool == "read_mail" && crate::answers::is_from(guest, record["sender"].as_str().unwrap_or_default()));
+    let asked = |guest: &str| steps.iter().any(|step| step.tool == "read_mail" && step.arguments["query"] == guest);
+    about
+        .into_iter()
+        .flat_map(|event| guests(event).take(GUESTS))
+        .find(|guest| !guest.trim().is_empty() && guest.chars().count() <= 100 && !asked(guest) && !have(guest) && wrote(guest))
+        .map(|guest| ("read_mail", json!({"limit":crate::apps::MAIL_SHOWN,"unread":false,"query":guest})))
+}
+
+/// The newest email read that may change an event record (`answers::changes_event`).
+fn mail_changing<'a>(event: &Value, records: &'a [(String, &'a Value, &'a Step)]) -> Option<(&'a str, &'a Value)> {
+    let (start, modified) = crate::answers::event_times(event)?;
+    let title = event["title"].as_str().unwrap_or_default();
+    records
+        .iter()
+        .filter(|(_, _, step)| step.tool == "read_mail")
+        .filter_map(|(number, mail, _)| Some((number.as_str(), *mail, crate::answers::received(mail)?)))
+        .filter(|(_, mail, received)| {
+            let field = |name: &str| mail[name].as_str().unwrap_or_default();
+            let from_guest = guests(event).any(|guest| crate::answers::is_from(guest, field("sender")));
+            crate::answers::changes_event(title, start, modified, &format!("{} {} {}", field("sender"), field("subject"), field("excerpt")), *received, from_guest)
+        })
+        .max_by_key(|(.., received)| *received)
+        .map(|(number, mail, _)| (number, mail))
 }
 
 /// Whether a search of what Buntini remembers came back empty.
@@ -2418,6 +2597,59 @@ mod tests {
         assert!(mockups.other_apps(&["read_reminders".into()]).is_empty());
     }
 
+    #[test]
+    fn an_event_question_reads_mail_an_email_names_it_in_and_a_lookup_one_email_names_twice_is_theirs() {
+        let hits = |goal: &str, found: &[(&str, &str, &[&str])]| {
+            let words = index_words(goal);
+            let at = |word: &&str| words.iter().position(|(seen, _)| seen == word).unwrap();
+            IndexHits { built: true, matches: found.iter().map(|(app, _, held)| (app.to_string(), held.iter().map(at).collect())).collect(), titles: found.iter().map(|(_, title, _)| title.to_string()).collect(), words }
+        };
+        // The calendar's "book club" is in one email's own title; "booking" only shares a stem.
+        let book = hits("when is book club", &[("calendar", "Fennick book club", &["book", "club"]), ("mail", "Fennick Library Book club moved", &["book", "club"]), ("mail", "Skylark Air Your booking SK4471", &["book"])]);
+        assert_eq!(book.mail_naming_events(), ["Fennick Library Book club moved"]);
+        // An email holding the event's words in its text alone isn't about it.
+        let walk = hits("who's going to the budget walkthrough", &[("calendar", "Budget walkthrough", &["budget", "walkthrough"]), ("mail", "Lars Feeney Numbers", &["budget", "walkthrough"])]);
+        assert!(walk.mail_naming_events().is_empty());
+        // Nothing on the calendar holds the question's words: no event to read Mail for.
+        let lunch = hits("what did ana say about lunch", &[("mail", "Ana Ruiz Lunch", &["ana", "lunch"])]);
+        assert!(lunch.mail_naming_events().is_empty());
+        // An email from someone the question names can change a plan without naming it.
+        let away = hits("is Ines coming to the budget walkthrough", &[("calendar", "Budget walkthrough", &["budget", "walkthrough"]), ("mail", "Ines Okafor Away", &["ines"]), ("mail", "Lars Feeney Lunch with Ines", &["ines"])]);
+        assert!(away.mail_naming_events().is_empty());
+        assert_eq!(away.mail_from_named(), ["Ines Okafor Away"]);
+        // Two names the question gives, in one email: a choice between the person's own quotes.
+        let quotes = hits("is it worth taking Dunmore's discount or should I go with Ferrow", &[("mail", "Gideon Marchetti Re: Engine overhaul quote", &["dunmore", "ferrow"]), ("calendar", "Engine overhaul review with Dunmore", &["dunmore"])]);
+        assert_eq!(quotes.names_together(2), ["read_mail"]);
+        // One name and a word isn't: flights to Lisbon are for the web.
+        let fares = hits("how much are flights to Lisbon for my trip", &[("mail", "Skylark Air Your booking SK4471 to Lisbon", &["flights", "lisbon"]), ("calendar", "Lisbon trip", &["lisbon", "trip"])]);
+        assert!(fares.names_together(2).is_empty());
+    }
+
+    #[test]
+    fn an_email_that_may_change_an_event_comes_right_under_it() {
+        let moved = json!({"id":"a","sender":"Fennick Library <events@fennick.example>","subject":"Book club moved","excerpt":"Book club starts at 19:15 this month, not 18:30.","receivedLocal":"2026-12-11 20:05","read":false});
+        let pick = json!({"id":"b","sender":"Fennick Library <events@fennick.example>","subject":"Book club: December pick","excerpt":"December's book is The Salt Road.","receivedLocal":"2026-12-02 09:20","read":true});
+        let flight = json!({"id":"c","sender":"Skylark Air <bookings@skylark.example>","subject":"Your booking","excerpt":"Bag drop closes 06:25.","receivedLocal":"2026-12-04 08:05","read":true});
+        let mail = step("read_mail", json!({"records":[moved, pick, flight],"scope":{}}));
+        let club = |changed: &str| step("read_calendar", json!({"records":[{"title":"Fennick book club","startLocal":"2026-12-17 18:30","endLocal":"2026-12-17 20:00","location":"Fennick Library","modifiedAt":changed}],"scope":{"day":"2026-12-13","until":"2027-01-12"}}));
+        let day = club("2026-12-01T10:00:00Z");
+        // Picked alone, or after the emails it was read with, the event comes first and the
+        // newest email naming it right under it, once.
+        for picks in [vec!["4".to_string()], vec!["1".to_string(), "2".to_string(), "4".to_string()]] {
+            let shown = picked(&[&mail, &day], &picks);
+            let (event, said) = (shown.find("Fennick book club").unwrap(), shown.find("19:15").unwrap());
+            assert!(event < said, "{shown}");
+            assert_eq!(shown.matches("Book club moved").count(), 1, "{shown}");
+            assert!(!shown.contains("Bag drop"), "{shown}");
+        }
+        assert!(!picked(&[&mail, &day], &["4".to_string()]).contains("December pick"));
+        // Changed on the calendar since that email: the entry already has what it said.
+        let since = club("2026-12-12T10:00:00Z");
+        assert!(!picked(&[&mail, &since], &["4".to_string()]).contains("19:15"));
+        // Without Mail read, the event alone.
+        assert!(!picked(&[&day], &["1".to_string()]).contains("19:15"));
+    }
+
     fn hits(goal: &str, matches: &[(&str, &[usize])]) -> IndexHits {
         IndexHits { built: true, words: index_words(goal), matches: matches.iter().map(|(app, held)| (app.to_string(), held.to_vec())).collect(), titles: Vec::new() }
     }
@@ -2548,6 +2780,70 @@ mod tests {
         for reply in [r#"{"asks":"one","answers":[]}"#, r#"{"answers":[{"id":"9","words":"x"}]}"#, "the Uber one", ""] {
             assert_eq!(from_pick(ask, &[&mail], reply, today), None, "{reply}");
         }
+    }
+
+    #[test]
+    fn a_record_that_shares_only_a_name_is_never_the_answer() {
+        let day = calendar("2026-11-06", vec![event("Mina's recital fitting", "2026-11-06 16:10", "2026-11-06 16:40", "Hall 2"), event("Lunch", "2026-11-06 12:00", "2026-11-06 13:00", "")]);
+        let today = morning().date();
+        let pick = r#"{"asks":"one","answers":[{"id":"1","words":"16:10 to 16:40"}]}"#;
+        // Nothing of Mina's is about a dentist: her fitting is near, and said to be only that.
+        let said = from_pick("when is Mina's dentist appointment", &[&day], pick, today).unwrap();
+        assert!(said.starts_with("I didn’t find an exact match. Closest:") && !said.contains("**from"), "{said}");
+        // One that holds what's asked, in any form of the word, or a question with only a name.
+        for goal in ["when is Mina's fitting", "what time does Mina get fitted", "when am I seeing Mina"] {
+            let said = from_pick(goal, &[&day], pick, today).unwrap_or_default();
+            assert!(!said.starts_with("I didn’t find"), "{goal}: {said}");
+        }
+        // The same with no model asked: her one event is shown, but not as her dentist's.
+        let said = direct_answer("when is Mina's dentist appointment", &[&day], morning()).unwrap();
+        assert!(said.starts_with("I didn’t find an exact match. Closest:") && said.contains("recital fitting"), "{said}");
+        let said = direct_answer("when is Mina's fitting", &[&day], morning()).unwrap();
+        assert!(!said.starts_with("I didn’t find"), "{said}");
+    }
+
+    #[test]
+    fn a_guests_email_is_read_and_shown_under_the_event_it_may_change() {
+        let service = Event { attendees: vec!["Greta Voss".into()], ..event("Boiler service", "2026-11-08 10:00", "2026-11-08 11:30", "Home") };
+        let day = calendar("2026-11-08", vec![service, event("Jonah: haircut", "2026-11-08 16:00", "2026-11-08 16:30", "Snips")]);
+        let goal = "when is the boiler service";
+        let (tool, read) = guest_mail_read(goal, std::slice::from_ref(&day), |_| true).unwrap();
+        assert_eq!((tool, read["query"].as_str()), ("read_mail", Some("Greta Voss")));
+        assert!(guest_mail_read(goal, std::slice::from_ref(&day), |_| false).is_none(), "the guest hasn't written");
+        assert!(guest_mail_read("when is Jonah's haircut", std::slice::from_ref(&day), |_| true).is_none(), "nobody is invited");
+        let inbox = [("2026-11-05 17:40", false, "Greta Voss <greta@voss.example>", "Change of plan", "I will come at 14:00 rather than 10:00."), ("2026-11-05 18:00", false, "Greta Vossberg <gv@else.example>", "Hello", "Not her.")];
+        let mail = step("read_mail", crate::apps::inbox_world("Greta Voss", false, 20, &inbox));
+        assert!(guest_mail_read(goal, &[day.clone(), mail.clone()], |_| true).is_none(), "already read");
+        let said = picked(&[&day, &mail], &["1".into()]);
+        assert!(said.contains("Boiler service") && said.contains("14:00 rather than 10:00") && !said.contains("Not her"), "{said}");
+        // A guest's email about something else is put aside.
+        let photos = [("2026-11-05 17:40", false, "Greta Voss <greta@voss.example>", "Photos", "Here are the photos from Sunday.")];
+        let mut idle = step("read_mail", crate::apps::inbox_world("Greta Voss", false, 20, &photos));
+        idle.arguments = json!({"query":"Greta Voss"});
+        let mut kept = mail.clone();
+        kept.arguments = json!({"query":"Greta Voss"});
+        assert_eq!(only_reads(&[day.clone(), idle.clone()]).unwrap().len(), 1);
+        assert_eq!(only_reads(&[day.clone(), kept.clone()]).unwrap().len(), 2);
+        // In a lookup it never competes with the event: it's quoted under it.
+        let steps = [day.clone(), kept];
+        assert_eq!(reads(goal, &steps).unwrap().len(), 1);
+        let said = with_changes(direct_answer(goal, &reads(goal, &steps).unwrap(), morning()).unwrap(), &steps);
+        assert!(said.starts_with("- **") && said.contains("Boiler service") && said.ends_with("I will come at 14:00 rather than 10:00\\."), "{said}");
+        assert_eq!(with_changes("- Boiler service".into(), &[day.clone(), idle]), "- Boiler service");
+        assert_eq!(with_changes("- Lunch".into(), &steps), "- Lunch");
+    }
+
+    #[test]
+    fn people_going_to_an_event_are_found_in_it() {
+        let review = Event { attendees: vec!["Hana Sato".into()], ..event("Kiln review", "2026-11-06 11:00", "2026-11-06 11:30", "Studio 2") };
+        let day = calendar("2026-11-06", vec![review, event("Lunch", "2026-11-06 12:00", "2026-11-06 13:00", "")]);
+        for goal in ["when do I see Hana", "when is Hana's exhibition"] {
+            assert_eq!(not_there(goal, &[&day], &IndexHits::default()), None, "{goal}");
+        }
+        assert!(direct_answer("when am I meeting Hana", &[&day], morning()).is_some_and(|said| said.contains("Kiln review") && !said.starts_with("I didn’t find")));
+        // At an event she's going to, but that isn't what was asked.
+        assert!(direct_answer("when is Hana's exhibition", &[&day], morning()).is_some_and(|said| said.starts_with("I didn’t find an exact match.")));
+        assert!(not_there("when is Omar's exhibition", &[&day], &IndexHits::default()).is_some(), "nobody by that name");
     }
 
     #[test]

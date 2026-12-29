@@ -106,6 +106,11 @@ struct MotionEvent {
     phase: &'static str,
     kind: String,
     direction: i8,
+    distance: f64,
+    seconds: f64,
+    ramp: f64,
+    apex: f64,
+    impact: f64,
 }
 
 /// Groups apps by what the user is probably doing; the bundle id never leaves Rust.
@@ -782,47 +787,79 @@ pub fn on_screen_windows() -> Vec<(u32, i32, i64, Rect)> {
     Vec::new()
 }
 
-/// Position along a motion at progress `t` (0–1) or elapsed `seconds` for falls.
-pub fn path(kind: &str, from: (f64, f64), to: (f64, f64), t: f64) -> (f64, f64) {
-    let t = t.clamp(0.0, 1.0);
-    match kind {
-        "jump" => {
-            // Quadratic curve through an apex above the higher end.
-            let control = (
-                (from.0 + to.0) / 2.0,
-                from.1.min(to.1) - 70.0 - (from.1 - to.1).abs() * 0.15,
-            );
-            let u = 1.0 - t;
-            (
-                u * u * from.0 + 2.0 * u * t * control.0 + t * t * to.0,
-                u * u * from.1 + 2.0 * u * t * control.1 + t * t * to.1,
-            )
-        }
-        "fall" => (
-            from.0 + (to.0 - from.0) * t,
-            from.1 + (to.1 - from.1) * t * t,
-        ),
-        _ => {
-            let eased = t * t * (3.0 - 2.0 * t) * 0.25 + t * 0.75;
-            (
-                from.0 + (to.0 - from.0) * eased,
-                from.1 + (to.1 - from.1) * eased,
-            )
-        }
-    }
+/// A single clock for the native window and the articulated cat. Screen y increases
+/// downwards. In flight y(t) = lerp(y0, y1, t) - bend * t * (1 - t).
+struct Trajectory {
+    seconds: f64,
+    bend: f64,
+    ramp: f64,
 }
 
-/// Seconds for a motion. Jumps and falls are timed by height but never cross the screen
-/// faster than a cat could, so a long sideways move can't become a slide.
-pub fn duration(kind: &str, from: (f64, f64), to: (f64, f64), speed: f64) -> f64 {
-    let (dx, dy) = ((to.0 - from.0).abs(), (to.1 - from.1).abs());
-    match kind {
-        "jump" => (0.45 + dy / 1200.0).max(dx / 450.0),
-        "fall" => (2.0 * dy.max(1.0) / 2600.0)
-            .sqrt()
-            .max(dx / 400.0)
-            .max(0.15),
-        _ => (dx.hypot(dy) / speed.clamp(20.0, 400.0)).max(0.05),
+impl Trajectory {
+    fn new(kind: &str, dx: f64, dy: f64, speed: f64, headroom: f64) -> Self {
+        const GRAVITY: f64 = 2600.0; // logical points per second squared
+        match kind {
+            "jump" => {
+                // Solve both halves of the parabola from the same gravity. Limit
+                // the *apex* up front so screen clamping never flattens the arc.
+                let clearance = (38.0 + dx.abs() * 0.12).min(76.0).min(headroom.max(0.0));
+                let rise = clearance + (-dy).max(0.0);
+                let drop = clearance + dy.max(0.0);
+                let bend = (rise.sqrt() + drop.sqrt()).powi(2);
+                Self {
+                    seconds: (2.0 * bend / GRAVITY)
+                        .sqrt()
+                        .max(dx.abs() / 450.0)
+                        .max(0.15),
+                    bend,
+                    ramp: 0.0,
+                }
+            }
+            "fall" => Self {
+                seconds: (2.0 * dy.max(0.0) / GRAVITY)
+                    .sqrt()
+                    .max(dx.abs() / 400.0)
+                    .max(0.1),
+                bend: dy.max(0.0), // start at rest, without a hop
+                ramp: 0.0,
+            },
+            _ => {
+                // Constant acceleration into and out of a steady walking speed.
+                let cruise = dx.hypot(dy) / speed.clamp(20.0, 400.0);
+                let ramp = cruise.min(0.12);
+                let seconds = (cruise + ramp).max(0.05);
+                Self {
+                    seconds,
+                    bend: 0.0,
+                    ramp: ramp / seconds,
+                }
+            }
+        }
+    }
+
+    fn apex(&self, dy: f64) -> f64 {
+        if self.bend > 0.0 {
+            (0.5 - dy / (2.0 * self.bend)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn path(&self, from: (f64, f64), to: (f64, f64), t: f64) -> (f64, f64) {
+        let t = t.clamp(0.0, 1.0);
+        // The renderer uses the same integral for planted paws (walkFraction).
+        let r = self.ramp;
+        let distance = if t < r {
+            t * t / (2.0 * r * (1.0 - r))
+        } else if t > 1.0 - r {
+            1.0 - (1.0 - t).powi(2) / (2.0 * r * (1.0 - r))
+        } else {
+            (t - r / 2.0) / (1.0 - r)
+        };
+        (
+            from.0 + (to.0 - from.0) * distance,
+            from.1 + (to.1 - from.1) * distance - self.bend * t * (1.0 - t),
+        )
     }
 }
 
@@ -863,14 +900,22 @@ pub async fn pet_move(
     } else {
         0
     };
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    // The upper fifth of the window is transparent above the ears.
+    let room = from.1.min(to.1) - (area.y - start.height * 0.2);
+    let travel = Trajectory::new(&kind, dx, dy, speed, room);
     let event = |phase: &'static str| MotionEvent {
         id,
         phase,
         kind: kind.clone(),
         direction,
+        distance: dx.abs(),
+        seconds: travel.seconds,
+        ramp: travel.ramp,
+        apex: travel.apex(dy),
+        impact: (dy + travel.bend).max(0.0) / travel.seconds,
     };
     let _ = app.emit_to("main", "pet-motion", event("start"));
-    let seconds = duration(&kind, from, to, speed);
     let began = std::time::Instant::now();
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(16)).await;
@@ -878,8 +923,8 @@ pub async fn pet_move(
             let _ = app.emit_to("main", "pet-motion", event("cancelled"));
             return Ok(id);
         }
-        let t = (began.elapsed().as_secs_f64() / seconds).min(1.0);
-        let (px, py) = path(&kind, from, to, t);
+        let t = (began.elapsed().as_secs_f64() / travel.seconds).min(1.0);
+        let (px, py) = travel.path(from, to, t);
         place(&window, px, py);
         if t >= 1.0 {
             break;
@@ -959,32 +1004,57 @@ mod tests {
     #[test]
     fn motion_paths_start_and_end_where_asked() {
         for kind in ["walk", "jump", "fall"] {
-            assert_eq!(
-                path(kind, (10.0, 500.0), (300.0, 200.0), 0.0),
-                (10.0, 500.0)
-            );
-            let end = path(kind, (10.0, 500.0), (300.0, 200.0), 1.0);
-            assert!(
-                (end.0 - 300.0).abs() < 1e-9 && (end.1 - 200.0).abs() < 1e-9,
-                "{kind}"
-            );
+            let from = (10.0, 200.0);
+            let to = (300.0, 500.0);
+            let motion = Trajectory::new(kind, 290.0, 300.0, 100.0, 80.0);
+            assert_eq!(motion.path(from, to, 0.0), from);
+            assert_eq!(motion.path(from, to, 1.0), to);
         }
-        let apex = path("jump", (0.0, 500.0), (200.0, 500.0), 0.5);
-        assert!(apex.1 < 500.0 - 30.0, "jumps arc upward");
-        assert!(
-            path("fall", (0.0, 0.0), (0.0, 400.0), 0.5).1 < 200.0,
-            "falls accelerate"
-        );
-        assert!(duration("walk", (0.0, 0.0), (300.0, 0.0), 100.0) > 2.9);
-        assert!(duration("jump", (0.0, 300.0), (40.0, 0.0), 100.0) < 1.0);
-        // Sideways speed stays cat-like even when a jump or fall covers the whole screen.
         for kind in ["jump", "fall"] {
-            let seconds = duration(kind, (1648.0, 951.0), (-32.0, 951.0), 95.0);
-            assert!(
-                1680.0 / seconds <= 450.0,
-                "{kind} crossed at {:.0} pt/s",
-                1680.0 / seconds
-            );
+            let motion = Trajectory::new(kind, -1680.0, 0.0, 95.0, 80.0);
+            assert!(1680.0 / motion.seconds <= 450.0);
+        }
+    }
+
+    #[test]
+    fn leaps_obey_gravity_and_clear_the_higher_surface_within_headroom() {
+        for dy in [-300.0, 0.0, 300.0] {
+            for room in [0.0, 12.0, 100.0] {
+                let jump = Trajectory::new("jump", 40.0, dy, 100.0, room);
+                let apex = jump.apex(dy);
+                let at = |t| jump.path((0.0, 0.0), (40.0, dy), t);
+                let expected = dy.min(0.0) - room.min(42.8);
+                assert!((at(apex).1 - expected).abs() < 1e-8);
+                assert!(jump.seconds < 1.0);
+                for i in 0..=100 {
+                    let t = i as f64 / 100.0;
+                    assert!(at(t).1 >= expected - 1e-8);
+                    assert!((at(t).0 - t * 40.0).abs() < 1e-8);
+                }
+                if room > 0.0 {
+                    let g =
+                        (at(0.0).1 - 2.0 * at(0.5).1 + at(1.0).1) / (jump.seconds / 2.0).powi(2);
+                    assert!((g - 2600.0).abs() < 1e-6);
+                }
+            }
+        }
+        let fall = Trajectory::new("fall", 0.0, 400.0, 55.0, 0.0);
+        assert_eq!(fall.apex(400.0), 0.0);
+        assert_eq!(fall.path((0.0, 0.0), (0.0, 400.0), 0.5), (0.0, 100.0));
+    }
+
+    #[test]
+    fn walks_accelerate_and_brake_without_overshooting() {
+        for distance in [0.0, 1.0, 12.0, 300.0] {
+            let walk = Trajectory::new("walk", distance, 0.0, 100.0, 0.0);
+            let at = |t| walk.path((0.0, 2.0), (distance, 2.0), t).0;
+            assert!(walk.seconds >= distance / 100.0);
+            assert!((at(0.5) - distance / 2.0).abs() < 1e-9);
+            for i in 0..100 {
+                let t = i as f64 / 100.0;
+                let delta = at(t + 0.01) - at(t);
+                assert!((0.0..=walk.seconds + 1e-8).contains(&delta));
+            }
         }
     }
 

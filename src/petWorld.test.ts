@@ -7,19 +7,28 @@ import { approach, chooseMove, ground, landing, NudgeRules, standingOn, walkAway
 const MINUTE = 60_000;
 const area = { x: 0, y: 25, width: 1440, height: 850 };
 function world(patch: Partial<World> = {}): World {
-  const pet = { x: 600, y: 25 + 850 - 136 + 16, width: 128, height: 136 };
+  const pet = { x: 600, y: 25 + 850 - 136 + 25, width: 128, height: 136 };
   return { idleSeconds: 2, app: { name: 'Xcode', category: 'code' }, frontWindow: { number: 7, rect: { x: 200, y: 300, width: 900, height: 500 } }, workArea: area, pet, fullscreen: false, meeting: false, health: { batteryPercent: 80, charging: false, cpuPercent: 10, diskFreePercent: 40 }, perched: false, ...patch };
 }
 const sequence = (...values: number[]) => () => values.length ? values.shift()! : 0;
 
 test('the pet stands on the floor above the Dock or on the front window', () => {
-  assert.equal(ground(world(), 1).y, 755);
+  assert.equal(ground(world(), 1).y, 764);
   assert.equal(standingOn(world(), 1), 'ground');
   const top = windowTop(world(), 1)!;
-  assert.equal(top.y, 300 - 136 + 16);
+  assert.equal(top.y, 300 - 136 + 25);
   assert.equal(top.perch, 7);
   assert.equal(standingOn(world({ perched: true }), 1), 'window');
   assert.equal(standingOn(world({ pet: { x: 600, y: 400, width: 128, height: 136 } }), 1), 'air');
+});
+
+test('paw height stays aligned with the floor and window edge at each size', () => {
+  for (const scale of [.75, 1, 1.25, 1.5]) {
+    const w = world({ pet: { x: 500, y: 0, width: Math.max(128, 128 * scale), height: Math.max(136, 136 * scale) } });
+    const pawLine = w.pet.height - (14 + 2 + (180 - 164) * 102 / 180) * scale;
+    assert.ok(Math.abs(ground(w, scale).y + pawLine - (area.y + area.height)) < .5);
+    assert.ok(Math.abs(windowTop(w, scale)!.y + pawLine - 300) < .5);
+  }
 });
 
 test('windows too close to the menu bar, too narrow or full screen cannot be perched on', () => {
@@ -30,9 +39,9 @@ test('windows too close to the menu bar, too narrow or full screen cannot be per
 
 test('a dropped pet lands on the window below it, otherwise falls to the floor', () => {
   const above = landing(world({ pet: { x: 500, y: 60, width: 128, height: 136 } }), 1)!;
-  assert.deepEqual(above, { kind: 'fall', x: 500, y: 180, perch: 7 });
+  assert.deepEqual(above, { kind: 'fall', x: 500, y: 189, perch: 7 });
   const beside = landing(world({ pet: { x: 1250, y: 60, width: 128, height: 136 } }), 1)!;
-  assert.deepEqual(beside, { kind: 'fall', x: 1250, y: 755 });
+  assert.deepEqual(beside, { kind: 'fall', x: 1250, y: 764 });
   assert.equal(landing(world(), 1), null);
 });
 
@@ -41,7 +50,7 @@ test('moves stay on the current surface and only visit windows when the user is 
     const move = chooseMove(world(), 1, 'playful', Math.random, 900);
     if (!move) continue;
     assert.ok(move.x >= 0 && move.x <= 1440 - 128);
-    assert.ok([755, 180].includes(move.y), JSON.stringify(move));
+    assert.ok([764, 189].includes(move.y), JSON.stringify(move));
   }
   const away = world({ idleSeconds: 600 });
   for (let index = 0; index < 100; index++) assert.notEqual(chooseMove(away, 1, 'playful')?.kind, 'jump');
@@ -49,7 +58,7 @@ test('moves stay on the current surface and only visit windows when the user is 
 });
 
 test('the pet walks under a window before jumping, so jumps are never long slides', () => {
-  const far = world({ pet: { x: 1300, y: 755, width: 128, height: 136 }, frontWindow: { number: 7, rect: { x: 100, y: 300, width: 600, height: 400 } } });
+  const far = world({ pet: { x: 1300, y: 764, width: 128, height: 136 }, frontWindow: { number: 7, rect: { x: 100, y: 300, width: 600, height: 400 } } });
   for (let index = 0; index < 300; index++) {
     const move = chooseMove(far, 1, 'calm');
     if (move?.kind === 'jump') assert.ok(Math.abs(move.x - 1300) <= 140, `jump from 1300 to ${move.x}`);
@@ -62,9 +71,9 @@ test('the pet walks under a window before jumping, so jumps are never long slide
     }
     return null;
   };
-  assert.deepEqual(visit({ x: 20, y: 755, width: 128, height: 136 }), { kind: 'walk', x: 160, y: 755 }, 'walks to the window edge first');
-  assert.equal(visit({ x: 150, y: 755, width: 128, height: 136 })?.kind, 'jump', 'already close enough to hop');
-  const under = visit({ x: 600, y: 755, width: 128, height: 136 });
+  assert.deepEqual(visit({ x: 20, y: 764, width: 128, height: 136 }), { kind: 'walk', x: 160, y: 764 }, 'walks to the window edge first');
+  assert.equal(visit({ x: 150, y: 764, width: 128, height: 136 })?.kind, 'jump', 'already close enough to hop');
+  const under = visit({ x: 600, y: 764, width: 128, height: 136 });
   assert.equal(under?.kind, 'jump');
   assert.equal(under?.x, 600);
 });
@@ -129,12 +138,12 @@ test('ordinary roaming never sprints: zoomies come in their own bursts', () => {
 
 test('zoomies sprint to the far end and most of the way back, on the surface it stands on', () => {
   const [there, back] = zoomies(world(), 1, sequence(.5, .5));
-  assert.deepEqual(there, { kind: 'walk', x: 1312, y: 755, perch: undefined, dash: true });
-  assert.ok(back.dash && back.x < 1312 && back.x > 600 && back.y === 755, JSON.stringify(back));
-  const perched = zoomies(world({ perched: true, pet: { x: 300, y: 180, width: 128, height: 136 } }), 1, sequence(.5, .5));
-  assert.ok(perched.every(move => move.y === 180 && move.perch === 7 && move.x >= 160 && move.x <= 1012), JSON.stringify(perched));
+  assert.deepEqual(there, { kind: 'walk', x: 1312, y: 764, perch: undefined, dash: true });
+  assert.ok(back.dash && back.x < 1312 && back.x > 600 && back.y === 764, JSON.stringify(back));
+  const perched = zoomies(world({ perched: true, pet: { x: 300, y: 189, width: 128, height: 136 } }), 1, sequence(.5, .5));
+  assert.ok(perched.every(move => move.y === 189 && move.perch === 7 && move.x >= 160 && move.x <= 1012), JSON.stringify(perched));
   assert.deepEqual(zoomies(world({ pet: { x: 600, y: 400, width: 128, height: 136 } }), 1), [], 'not in mid-air');
-  const narrow = world({ workArea: { x: 0, y: 25, width: 300, height: 850 }, pet: { x: 100, y: 755, width: 128, height: 136 }, frontWindow: null });
+  const narrow = world({ workArea: { x: 0, y: 25, width: 300, height: 850 }, pet: { x: 100, y: 764, width: 128, height: 136 }, frontWindow: null });
   assert.deepEqual(zoomies(narrow, 1), [], 'no room for a sprint');
 });
 
@@ -143,28 +152,28 @@ test('fussed over, the cat walks off away from the pointer, or the other way whe
   assert.equal(off.kind, 'walk');
   assert.ok(off.x < 600 - 150, `away from a pointer on its right: ${off.x}`);
   assert.ok(walkAway(world(), 1, 100, sequence(.5))!.x > 750, 'away from a pointer on its left');
-  const cornered = walkAway(world({ pet: { x: 0, y: 755, width: 128, height: 136 } }), 1, 900, sequence(.5))!;
+  const cornered = walkAway(world({ pet: { x: 0, y: 764, width: 128, height: 136 } }), 1, 900, sequence(.5))!;
   assert.ok(cornered.x > 150, `cornered on the left, it goes right: ${cornered.x}`);
   assert.equal(walkAway(world({ pet: { x: 600, y: 400, width: 128, height: 136 } }), 1, 900), null, 'not in mid-air');
 });
 
 test('coming over, the cat walks under your window, hops up and sits below the pointer', () => {
   // The window spans pet positions 160 to 1012; the pointer is at x 900.
-  const under = approach(world({ pet: { x: 100, y: 755, width: 128, height: 136 } }), 1, 900)!;
-  assert.deepEqual(under, { kind: 'walk', x: 836, y: 755 });
-  const up = approach(world({ pet: { x: 836, y: 755, width: 128, height: 136 } }), 1, 900)!;
-  assert.deepEqual(up, { kind: 'jump', x: 836, y: 180, perch: 7 });
-  assert.equal(approach(world({ perched: true, pet: { x: 836, y: 180, width: 128, height: 136 } }), 1, 900), null, 'there');
-  const along = approach(world({ perched: true, pet: { x: 300, y: 180, width: 128, height: 136 } }), 1, 900)!;
-  assert.deepEqual(along, { kind: 'walk', x: 836, y: 180, perch: 7 });
+  const under = approach(world({ pet: { x: 100, y: 764, width: 128, height: 136 } }), 1, 900)!;
+  assert.deepEqual(under, { kind: 'walk', x: 836, y: 764 });
+  const up = approach(world({ pet: { x: 836, y: 764, width: 128, height: 136 } }), 1, 900)!;
+  assert.deepEqual(up, { kind: 'jump', x: 836, y: 189, perch: 7 });
+  assert.equal(approach(world({ perched: true, pet: { x: 836, y: 189, width: 128, height: 136 } }), 1, 900), null, 'there');
+  const along = approach(world({ perched: true, pet: { x: 300, y: 189, width: 128, height: 136 } }), 1, 900)!;
+  assert.deepEqual(along, { kind: 'walk', x: 836, y: 189, perch: 7 });
   // A pointer past the window's end: the nearest end of the window.
-  assert.equal(approach(world({ perched: true, pet: { x: 300, y: 180, width: 128, height: 136 } }), 1, 1400)!.x, 1012);
+  assert.equal(approach(world({ perched: true, pet: { x: 300, y: 189, width: 128, height: 136 } }), 1, 1400)!.x, 1012);
   // Still perched on a window that's gone behind another: down to the floor first.
   const behind = world({ perched: true, pet: { x: 300, y: 420, width: 128, height: 136 } });
-  assert.deepEqual(approach(behind, 1, 900), { kind: 'jump', x: 300, y: 755 });
+  assert.deepEqual(approach(behind, 1, 900), { kind: 'jump', x: 300, y: 764 });
   assert.deepEqual(zoomies(behind, 1), [], 'no sprint along a window it can’t see the ends of');
   assert.equal(walkAway(behind, 1, 900), null);
   // No window to sit on: the floor below the pointer.
-  assert.deepEqual(approach(world({ frontWindow: null }), 1, 200), { kind: 'walk', x: 136, y: 755 });
-  assert.equal(approach(world({ frontWindow: null, pet: { x: 140, y: 755, width: 128, height: 136 } }), 1, 200), null);
+  assert.deepEqual(approach(world({ frontWindow: null }), 1, 200), { kind: 'walk', x: 136, y: 764 });
+  assert.equal(approach(world({ frontWindow: null, pet: { x: 140, y: 764, width: 128, height: 136 } }), 1, 200), null);
 });

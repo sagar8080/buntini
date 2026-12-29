@@ -137,7 +137,7 @@ impl Default for Settings {
             status_text: String::new(),
             language: String::new(),
             companion_scale: 1.0,
-            cat_coat: "ginger".into(),
+            cat_coat: DEFAULT_CAT_COAT.into(),
             cat_eyes: "green".into(),
             cat_accessory: "bell".into(),
             pet_motion: "playful".into(),
@@ -177,7 +177,8 @@ impl Default for Settings {
 }
 
 const THEME_PRESETS: [&str; 6] = ["classic", "midnight", "paper", "sakura", "forest", "ocean"];
-const CAT_COATS: [&str; 7] = [
+pub(crate) const DEFAULT_CAT_COAT: &str = "ginger";
+pub(crate) const CAT_COATS: [&str; 7] = [
     "ginger", "gray", "black", "white", "tuxedo", "calico", "siamese",
 ];
 const CAT_EYES: [&str; 5] = ["amber", "green", "blue", "copper", "odd"];

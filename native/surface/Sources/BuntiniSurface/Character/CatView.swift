@@ -216,11 +216,13 @@ struct CatView: View {
     }
 
     private func draw(_ context: inout GraphicsContext, size: CGSize, pose: FacePose) {
+        let face = CatFace(look: cat)
+        let faceBox = face.bounds
         let scale = min(size.width / faceBox.width, size.height / faceBox.height)
         context.translateBy(x: (size.width - faceBox.width * scale) / 2 - faceBox.minX * scale,
                             y: (size.height - faceBox.height * scale) / 2 - faceBox.minY * scale)
         context.scaleBy(x: scale, y: scale)
-        CatFace(look: cat).draw(&context, pose: pose)
+        face.draw(&context, pose: pose)
     }
 
     private var living: some View {

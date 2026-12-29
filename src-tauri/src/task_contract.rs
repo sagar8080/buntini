@@ -569,6 +569,11 @@ pub(crate) fn read_tools(clause: &str) -> Vec<&'static str> {
         vec![]
     }
 }
+/// A look online that the person's own records may answer instead: a search, or a flight search,
+/// which finds flights to book but not the one in their booking email. A forecast never is.
+pub(crate) fn online_read(tools: &[String]) -> bool {
+    matches!(tools.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["look_up_online"] | ["flight_search", "look_up_online"])
+}
 fn resources(tools: &[String]) -> Vec<String> {
     let mut result = Vec::new();
     for tool in tools {
@@ -2507,7 +2512,7 @@ impl TaskContract {
     /// The request turned out to be about the user's own things, which the local index holds:
     /// the online look it was read as goes, and its answer stays.
     pub fn answer_from_own_apps(&mut self) {
-        self.outcomes.retain(|outcome| !(outcome.kind == "read" && outcome.accepted_tools == ["look_up_online"]));
+        self.outcomes.retain(|outcome| !(outcome.kind == "read" && online_read(&outcome.accepted_tools)));
         if !self.outcomes.iter().any(|outcome| outcome.kind == "answer") {
             let goal = self.current_request.clone();
             self.push_outcome("answer", &goal, vec![], json!({}), vec![]);
@@ -2776,6 +2781,20 @@ mod tests {
             .iter()
             .map(|v| v["name"].as_str().unwrap())
             .collect()
+    }
+    #[test]
+    fn a_flight_search_gives_way_to_the_booking_in_their_mail_but_a_forecast_never_does() {
+        let tools = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert!(online_read(&tools(&["look_up_online"])));
+        assert!(online_read(&tools(&["flight_search", "look_up_online"])));
+        assert!(!online_read(&tools(&["weather", "look_up_online"])));
+        assert!(!online_read(&tools(&["read_page", "browse_page", "look_up_online"])));
+        let goal = "when does bag drop close for my lisbon flight";
+        let mut contract = TaskContract::from_request(goal);
+        contract.refresh(goal, &[]);
+        assert!(contract.outcomes.iter().any(|outcome| outcome.kind == "read" && outcome.accepted_tools == tools(&["flight_search", "look_up_online"])));
+        contract.answer_from_own_apps();
+        assert!(contract.outcomes.iter().all(|outcome| outcome.kind == "answer"));
     }
     #[test]
     fn explicit_online_research_keeps_exact_query_and_does_not_read_private_apps() {

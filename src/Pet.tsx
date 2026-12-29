@@ -1,4 +1,5 @@
-import { useId, useRef, type CSSProperties } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
+import { bindPose, isDash, poseAt, restingPose, type Travel } from './petKinematics';
 import Cat from './Cat';
 import { usePetLife, type PetReaction } from './usePetLife';
 import type { PetLook, PetState, Settings } from './types';
@@ -6,18 +7,35 @@ import type { PetLook, PetState, Settings } from './types';
 const defaultLook: PetLook = { coat: 'ginger', eyes: 'green', accessory: 'bell', motion: 'playful', accent: '#e9985d' };
 
 /** `restful`: the desktop pet may nap of its own accord (the panel is closed). */
-export default function Pet({ state, small = false, avatar = 'cat', look = defaultLook, alive = false, reaction, moving = null, facing = -1, landing = false, asleep = false, held = false, remember = false, restful = false, speed = 90 }: { state: PetState; small?: boolean; avatar?: Settings['avatar']; look?: PetLook; alive?: boolean; reaction?: PetReaction; moving?: 'walk' | 'jump' | 'fall' | null; facing?: -1 | 1; landing?: boolean; asleep?: boolean; held?: boolean; remember?: boolean; restful?: boolean; speed?: number }) {
+export default function Pet({ state, small = false, avatar = 'cat', look = defaultLook, alive = false, reaction, travel = null, facing = -1, asleep = false, held = false, remember = false, restful = false }: { state: PetState; small?: boolean; avatar?: Settings['avatar']; look?: PetLook; alive?: boolean; reaction?: PetReaction; travel?: Travel | null; facing?: -1 | 1; asleep?: boolean; held?: boolean; remember?: boolean; restful?: boolean }) {
   const gradientId = useId().replaceAll(':', '');
   const element = useRef<HTMLDivElement>(null);
+  const moving = travel?.kind;
+  const landing = travel?.stage === 'land';
+  const airborne = travel?.stage === 'move' && moving !== 'walk';
+  const activity = !travel ? null : landing ? 'landing' : airborne ? (moving === 'jump' ? 'jumping' : 'falling') : 'walking';
+  useLayoutEffect(() => {
+    const root = element.current;
+    if (!root || !alive || avatar !== 'cat' || !travel) return;
+    const width = root.getBoundingClientRect().width || 102;
+    const draw = bindPose(root, facing);
+    const still = document.documentElement.dataset.motion === 'reduced' || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let frame = 0;
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - travel.started) / (1000 * travel.seconds));
+      draw(still ? restingPose() : poseAt(travel, t, width));
+      if (!still && t < 1) frame = window.requestAnimationFrame(tick);
+    };
+    tick(performance.now());
+    return () => { window.cancelAnimationFrame(frame); draw(null); };
+  }, [alive, avatar, travel, facing]);
   // Habits wait while the pet is travelling, asleep or being carried.
   const { action, blinking, face, napping } = usePetLife(element, { alive, state, paused: !!moving || asleep || held, motion: look.motion, cat: avatar === 'cat', reaction, asleep, held, remember, restful });
 
-  const classes = ['pet', `pet--${state}`, `pet--motion-${look.motion}`, avatar === 'cat' && 'pet--cat', alive && 'pet--alive', action && !moving && `pet--act-${action}`, blinking && 'pet--blink', small && 'pet--small', moving && `pet--${moving}ing`, moving === 'walk' && speed > 200 && 'pet--dashing', facing > 0 && 'pet--facing-right', landing && 'pet--landing', (asleep || napping) && !moving && 'pet--asleep', held && 'pet--held', face !== 'neutral' && `pet--face-${face}`];
-  // One full gait cycle covers about 36 points, so the paws keep pace with the window.
-  const stride = `${Math.min(.7, Math.max(.26, 36 / speed)).toFixed(2)}s`;
-  return <div ref={element} className={classes.filter(Boolean).join(' ')} style={{ '--stride': stride } as CSSProperties} aria-hidden="true">
+  const classes = ['pet', `pet--${state}`, `pet--motion-${look.motion}`, avatar === 'cat' && 'pet--cat', alive && 'pet--alive', action && !moving && `pet--act-${action}`, blinking && 'pet--blink', small && 'pet--small', activity && `pet--${activity}`, travel && isDash(travel) && 'pet--dashing', facing > 0 && 'pet--facing-right', (asleep || napping) && !moving && 'pet--asleep', held && 'pet--held', face !== 'neutral' && `pet--face-${face}`];
+  return <div ref={element} className={classes.filter(Boolean).join(' ')} aria-hidden="true">
     <div className="pet-aura" />
-    {avatar === 'orb' ? <Orb state={state} id={gradientId} /> : <Cat id={gradientId} look={look} alive={alive} pose={moving === 'walk' ? 'walk' : moving === 'jump' ? 'leap' : 'sit'} />}
+    {avatar === 'orb' ? <Orb state={state} id={gradientId} /> : <Cat id={gradientId} look={look} alive={alive} pose={airborne ? 'leap' : moving ? 'walk' : 'sit'} />}
     <span className="pet-orbit orbit-one" /><span className="pet-orbit orbit-two" />
   </div>;
 }

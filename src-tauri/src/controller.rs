@@ -3687,6 +3687,31 @@ fn index_hits(state: &AppState, settings: &Settings, goal: &str) -> crate::perso
     crate::personal_answer::IndexHits { built, words, matches, titles }
 }
 
+/// The apps holding a question that reads as a look online, when the local index shows it's about
+/// the person's own things. "What's the price on Apple's receipt" sounds like a look online, but
+/// nothing says to look online and the index has that receipt in their mail.
+fn own_lookup(state: &AppState, settings: &Settings, contract: &crate::task_contract::TaskContract) -> Option<Vec<String>> {
+    let goal = &contract.current_request;
+    let reads: Vec<&crate::task_contract::Outcome> = contract.outcomes.iter().filter(|outcome| outcome.kind == "read").collect();
+    if reads.is_empty() || !reads.iter().all(|outcome| crate::task_contract::online_read(&outcome.accepted_tools)) || crate::search_intent::told_to_search(goal) {
+        return None;
+    }
+    let hits = index_hits(state, settings, goal);
+    // "Desmond's final price for the kitchen splashback": one email holds three of its words, so
+    // it's that email's price. A newsletter holding "Arsenal" and "game" isn't enough to answer
+    // "who won the Arsenal game" from it. "Is it worth taking Dunmore's discount or should I go
+    // with Ferrow": one email names both, so it's their choice.
+    let mut held = hits.held_together(3);
+    for tool in hits.names_together(2) {
+        if !held.contains(&tool) {
+            held.push(tool);
+        }
+    }
+    held.sort_by_key(|tool| crate::personal_answer::every_source().iter().position(|source| source == tool));
+    let own = crate::personal_answer::points_at_own_record(goal) || !held.is_empty();
+    crate::personal_answer::index_route(goal, &hits).filter(|found| own && !found.is_empty()).or_else(|| (!held.is_empty()).then_some(held))
+}
+
 /// One question put to the brain the person allowed to work questions out, with Rust's tools
 /// run here for it. What the tools return becomes known to the check. None when it failed.
 async fn ask_brain(state: &AppState, brain: &Settings, mut request: Value, known: &mut crate::decision::Known, notes: &mut Vec<String>, cancel: Arc<AtomicBool>, more: &[String], wanted: &mut Option<String>) -> Result<Option<String>, String> {
@@ -3831,6 +3856,8 @@ where
     if !small {
         flow.refresh_contract();
     }
+    // The apps the index holds a lookup's words in, once that shows it's about the person's own things.
+    let mut held_by_index: Vec<String> = Vec::new();
     if small && flow.steps.is_empty() && flow.contract.own_sources.is_none() {
         flow.refresh_contract();
         let goal_now = flow.contract.current_request.clone();
@@ -3847,23 +3874,15 @@ where
         {
             flow.contract.own_sources = Some(vec![]);
         }
-        // "What's the price on Apple's receipt" sounds like a look online, but nothing says to
-        // look online and the index has that receipt in the user's mail: it's about their own things.
-        let looked_up = flow.contract.outcomes.iter().filter(|outcome| outcome.kind == "read").all(|outcome| outcome.accepted_tools == ["look_up_online"])
-            && flow.contract.outcomes.iter().any(|outcome| outcome.kind == "read")
-            && !crate::search_intent::told_to_search(&goal_now);
-        if looked_up {
-            let hits = index_hits(state, settings, &goal_now);
-            // "Desmond's final price for the kitchen splashback": one email holds three of its
-            // words, so it's that email's price. A newsletter holding "Arsenal" and "game" isn't
-            // enough to answer "who won the Arsenal game" from it.
-            let held = hits.held_together(3);
-            let own = crate::personal_answer::points_at_own_record(&goal_now) || !held.is_empty();
-            if let Some(found) = crate::personal_answer::index_route(&goal_now, &hits).filter(|found| own && !found.is_empty()).or_else(|| (!held.is_empty()).then_some(held)) {
-                flow.contract.answer_from_own_apps();
-                flow.contract.own_sources = Some(found);
-            }
+        if let Some(found) = own_lookup(state, settings, &flow.contract) {
+            flow.contract.answer_from_own_apps();
+            // Then it's routed like any question about their things, and may be worked out.
+            held_by_index = found;
         }
+    }
+    // A larger brain picks its own reads, once it isn't sent online for the person's own things.
+    if !small && flow.steps.is_empty() && own_lookup(state, settings, &flow.contract).is_some() {
+        flow.contract.answer_from_own_apps();
     }
     if small && flow.steps.is_empty() && flow.contract.own_sources.is_none() {
         let earlier = flow.messages.iter().rev().filter(|message| message["role"] == "user").nth(1).and_then(|message| message["content"].as_str());
@@ -3876,6 +3895,11 @@ where
             flow.contract.outcomes.retain(|outcome| !(outcome.kind == "read" && !outcome.accepted_tools.is_empty() && outcome.accepted_tools.iter().all(|tool| crate::personal_answer::every_source().contains(tool) && !tagged.contains(tool))));
         }
         let (mut sources, asked) = if tagged.is_empty() { crate::personal_answer::source_requests(&goal_now, earlier, &flow.contract) } else { (tagged.clone(), vec![]) };
+        for tool in held_by_index {
+            if offered.contains(&tool) && !sources.contains(&tool) {
+                sources.push(tool);
+            }
+        }
         let own_shape = crate::personal_answer::about_own_things(&goal_now, &flow.contract);
         let reads_apps = offered.iter().any(|tool| crate::personal_answer::every_source().contains(tool));
         // Untagged, the router trained on written questions (`router.rs`) says from the question's
@@ -4027,6 +4051,15 @@ where
                     sources.push(tool);
                 }
             }
+            // An email can move a plan the calendar still shows: a question about an event reads
+            // Mail too when an email's subject names it.
+            if tagged.is_empty() && sources.iter().any(|tool| tool == "read_calendar") && !sources.iter().any(|tool| tool == "read_mail") && offered.iter().any(|tool| tool == "read_mail") {
+                let titles = hits.mail_naming_events();
+                if !titles.is_empty() {
+                    notes.push(format!("added read_mail for {}", titles.join("; ")));
+                    sources.push("read_mail".into());
+                }
+            }
             sources.sort_by_key(|tool| crate::personal_answer::every_source().iter().position(|source| source == tool));
             // By meaning first, on this Mac's search model, which tells the two kinds apart far more
             // steadily than a small model's one-word choice; that choice can still add a work-out.
@@ -4058,18 +4091,34 @@ where
                 notes.push("several asks for the allowed brain".into());
                 work_out = true;
             }
+            // Someone the question names may have changed a plan since: a brain that may see Mail
+            // reads what they wrote too.
+            let with_mail: Vec<String> = sources.iter().cloned().chain(["read_mail".to_string()]).collect();
+            if work_out && allowed.is_some() && tagged.is_empty() && sources.iter().any(|tool| tool == "read_calendar") && !sources.iter().any(|tool| tool == "read_mail") && offered.iter().any(|tool| tool == "read_mail") && crate::decision::shareable(settings, &with_mail) {
+                let titles = hits.mail_from_named();
+                if !titles.is_empty() {
+                    notes.push(format!("added read_mail for {}", titles.join("; ")));
+                    sources = with_mail;
+                    sources.sort_by_key(|tool| crate::personal_answer::every_source().iter().position(|source| source == tool));
+                }
+            }
             // Mail's own search sees senders and subjects alone: it's searched for the question's
             // words the index finds there ("pantry", not "add" and "ive"), names first.
-            let mut search: Vec<(bool, String)> = hits
+            // Words from the email holding most of the question come first: the school's "Museum
+            // visit" had what "Etta's lunch for the museum" asked, and "museum" was never searched.
+            let mut search: Vec<(std::cmp::Reverse<usize>, bool, String)> = hits
                 .words
                 .iter()
                 .enumerate()
-                .filter(|(at, (word, _))| hits.matches.iter().zip(&hits.titles).any(|((app, held), title)| app == "mail" && held.contains(at) && title.to_lowercase().contains(&word.to_lowercase())))
-                .map(|(_, (word, name))| (!*name, word.to_lowercase()))
+                .filter_map(|(at, (word, name))| {
+                    let word = word.to_lowercase();
+                    let most = hits.matches.iter().zip(&hits.titles).filter(|((app, held), title)| app == "mail" && held.contains(&at) && title.to_lowercase().contains(&word)).map(|((_, held), _)| held.len()).max()?;
+                    Some((std::cmp::Reverse(most), !*name, word))
+                })
                 .collect();
-            search.sort_by_key(|(plain, _)| *plain);
-            search.dedup_by(|a, b| a.1 == b.1);
-            let search: Vec<String> = search.into_iter().map(|(_, word)| word).take(2).collect();
+            search.sort_by_key(|(most, plain, _)| (*most, *plain));
+            search.dedup_by(|a, b| a.2 == b.2);
+            let search: Vec<String> = search.into_iter().map(|(.., word)| word).take(crate::decision::MAIL_SEARCHES).collect();
             if !search.is_empty() {
                 notes.push(format!("mail searched for {}", search.join(", ")));
             }
@@ -4226,6 +4275,17 @@ where
             })
             .flatten()
             .or_else(|| crate::personal_answer::source_read(&flow.contract.current_request, &flow.steps));
+        // Someone invited may have written since the calendar entry was made. An allowed brain
+        // gets their email only when it may see Mail.
+        let to_brain = flow.decision.as_ref().is_some_and(|decided| decided.brain.is_some());
+        let mail = "read_mail".to_string();
+        if small && own_read.is_none() && task.apps.is_empty() && offered.contains(&mail) && (!to_brain || crate::decision::shareable(settings, std::slice::from_ref(&mail))) {
+            own_read = crate::personal_answer::guest_mail_read(&flow.contract.current_request, &flow.steps, |guest| {
+                let hits = index_hits(state, settings, guest);
+                // An index title opens with the sender.
+                !hits.built || hits.matches.iter().zip(&hits.titles).any(|((app, _), title)| app == "mail" && title.to_lowercase().starts_with(&guest.to_lowercase()))
+            });
+        }
         if small && own_read.is_none() && worked_out && flow.contract.outcomes.iter().all(|outcome| outcome.kind == "answer" || outcome.status == "complete") {
             if let Some(reads) = crate::personal_answer::only_reads(&flow.steps) {
                 let goal = flow.contract.current_request.clone();
@@ -4254,7 +4314,10 @@ where
                 let steps = flow.steps.clone();
                 // The apps read, and the others it may ask for: offered, allowed to leave this Mac
                 // for that brain, and not read yet.
-                let read: Vec<String> = flow.contract.own_sources.clone().unwrap_or_default();
+                let mut read: Vec<String> = flow.contract.own_sources.clone().unwrap_or_default();
+                if !read.contains(&mail) && reads.iter().any(|step| step.tool == mail) {
+                    read.push(mail.clone());
+                }
                 let more: Vec<String> = crate::personal_answer::every_source()
                     .into_iter()
                     .filter(|tool| !read.contains(tool) && task.apps.is_empty() && crate::decision::shareable(settings, std::slice::from_ref(tool)) && offered.contains(tool))
@@ -4314,7 +4377,7 @@ where
                     };
                     answers.push(answer);
                 }
-                let answer = answers.join("\n\n");
+                let answer = crate::personal_answer::with_changes(answers.join("\n\n"), &flow.steps);
                 task.answer = answer;
                 flow.contract.mark_answer_complete();
                 flow.state = "completed".into();

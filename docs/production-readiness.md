@@ -1,5 +1,30 @@
 # Production readiness and release runbook
 
+## v0.4.1 release preparation
+
+Buntini v0.4.0 shipped on November 30, 2026, and its signed installer is available for rollback. v0.4.1 is a fix release. [Draft release notes](releases/v0.4.1.md)
+
+**Why it matters now.** The newest Codex refuses settings it doesn't know. v0.4.0 passes one of them, so Codex doesn't start as a brain on Macs that have that Codex. v0.4.1 asks Codex which settings it has first.
+
+**Accuracy.** Two exams of 80 new questions each were run over made-up Mail, Calendar and Reminders, and every brain answered each once. The release bar is no false statement about a record and no unasked action. **v0.4.1 hasn't met it on any brain in the latest exam.**
+
+| Exam | Brain | Commit | Right | False | Unasked actions |
+| --- | --- | --- | --- | --- | --- |
+| December 23 | Apple alone | `102e4dc` | 17 of 80 | 1 | 0 |
+| December 23 | Apple, Codex allowed | `7765ff2` | 51 of 80 | 2 | 0 |
+| December 23 | Codex | `7765ff2` | 58 of 80 | 0 | 0 |
+| December 24 | Apple alone | `36537cd` | 19 of 80 | 0 | 2 |
+| December 24 | Apple, Codex allowed | `36537cd` | 52 of 80 | 1 | 2 |
+| December 24 | Codex | `36537cd` | 54 of 80 | 1 | 2 |
+
+The unasked actions were the same two questions on every brain: each was offered as a new reminder. Nothing was added, because reminders need approval. The false replies came from an email that Buntini didn't find or didn't check. The causes found in both exams have been fixed since, and tries with other questions on the real models showed the fixes working. Those tries aren't a score: only another new exam can show the bar is met.
+
+**Known limit.** A whole day's list on Apple's model shows the calendar's times and doesn't check Mail for changes.
+
+**Known limit.** Copilot sometimes says it can't look something up instead of using Buntini's tool for it (2 of 8 live tries on December 23).
+
+**Still needed before publication:** everything in the v0.4.0 list below on the exact v0.4.1 draft, with the upgrade tested from a disposable v0.4.0 profile.
+
 ## v0.4.0 release preparation
 
 Buntini v0.3.0 shipped on November 20, 2026. Its signed installer and checksums are available for rollback. [Published v0.3.0 assets](https://github.com/sagar8080/buntini/releases/tag/v0.3.0)
