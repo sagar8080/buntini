@@ -12,6 +12,8 @@ A little cat that lives on your screen, chats with you, notices what you’re wo
 
 <img src="docs/media/buntini-demo.webp" alt="Buntini playing a song, summarising a web page, reading tomorrow's calendar, asking before it adds a reminder, setting a timer, and its Apps settings" width="860">
 
+[Product page](https://sagardas.info/products/buntini/) · [How Buntini handles permissions](https://sagardas.info/projects/buntini/)
+
 </div>
 
 ## Highlights
