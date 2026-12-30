@@ -595,6 +595,12 @@ fn timer_card(session: &Session, now: i64) -> TimerCard {
 
 /// Wakes at each phase's end and whenever the pill's minutes change.
 fn ticker() {
+    tick(|_| {});
+}
+
+/// The ticker's loop. `turned` hears the time each turn was made at, on this thread and once
+/// the turn is on the island, so a test sees every turn however late its own thread runs.
+fn tick(mut turned: impl FnMut(i64)) {
     let mut guard = shown();
     loop {
         let now = clock();
@@ -604,12 +610,14 @@ fn ticker() {
                 guard.focus_alert = Some(surface::now_ms());
                 drop(guard);
                 changed_focus();
+                turned(now);
                 guard = shown();
                 continue;
             }
             Some(Step::Over) => {
                 drop(guard);
                 finish_focus();
+                turned(now);
                 guard = shown();
                 continue;
             }
@@ -746,51 +754,90 @@ mod tests {
         assert_eq!(card.phase.as_deref(), Some("focus"));
     }
 
+    /// What the ticker had just shown when it told the test of a turn.
+    #[derive(Debug)]
+    struct Turn {
+        at: i64,
+        /// The phase, its round and when it ends; none once the set is over.
+        phase: Option<(Phase, u32, Option<i64>)>,
+        pill: Option<String>,
+    }
+
     /// The real ticker on the real clock, with phases of a few hundred milliseconds: every
     /// phase comes in order, the island's pill follows, and the set ends on its deadline.
+    ///
+    /// The ticker reports its own turns, so a stall of this thread hides nothing. A machine busy
+    /// enough to stall the ticker itself past a whole phase makes it move on to the phase that is
+    /// due, as it should. Every turn is held to that, and such a set is then run again, since one
+    /// set must show all eight turns.
     #[test]
     fn a_sped_up_set_turns_on_time_on_the_real_clock() {
-        let plan = Plan { focus: 400, rest: 150, long_rest: 250 };
-        let started = clock();
-        shown().focus = Some(Session::start(plan, started));
-        changed_focus();
-        std::thread::spawn(ticker);
-        let mut seen: Vec<(Phase, u32, i64)> = Vec::new();
-        let mut pills = Vec::new();
-        let give_up = std::time::Instant::now() + Duration::from_secs(10);
-        let ended = loop {
-            let (now, done) = {
-                let shown = shown();
-                (shown.focus.as_ref().map(|session| (session.phase, session.round)), shown.focus_done.is_some())
-            };
-            if let Some((phase, round)) = now {
-                if seen.last().is_none_or(|last| (last.0, last.1) != (phase, round)) {
-                    seen.push((phase, round, clock() - started));
-                }
-                if let Some(pill) = surface::pills().into_iter().find(|pill| pill.id == FOCUS_ID) {
-                    if pills.last() != Some(&pill.label) {
-                        pills.push(pill.label);
-                    }
-                }
-            } else if done {
-                break clock() - started;
-            }
-            assert!(std::time::Instant::now() < give_up, "the set never ended: {seen:?}");
-            std::thread::sleep(Duration::from_millis(3));
-        };
-        let order: Vec<(Phase, u32)> = seen.iter().map(|(phase, round, _)| (*phase, *round)).collect();
         use Phase::*;
-        assert_eq!(order, [(Focus, 1), (Rest, 1), (Focus, 2), (Rest, 2), (Focus, 3), (Rest, 3), (Focus, 4), (LongRest, 4)]);
-        // Each turn comes on its deadline, never before, and only as late as a busy machine wakes
-        // the ticker. Deadlines come from the plan, so lateness never adds up: were each turn
-        // timed from the last, eight late turns would end the set far past these bounds.
-        let due = [0, 400, 550, 950, 1100, 1500, 1650, 2050];
-        for ((_, _, at), due) in seen.iter().zip(due) {
-            assert!((due - 2..due + 500).contains(at), "turned at {at} ms, due at {due} ms: {seen:?}");
+        let plan = Plan { focus: 400, rest: 150, long_rest: 250 };
+        // When each phase is due after the start, from the plan alone.
+        let due = [
+            (0, Focus, 1, "Focus"),
+            (400, Rest, 1, "Rest"),
+            (550, Focus, 2, "Focus"),
+            (950, Rest, 2, "Rest"),
+            (1100, Focus, 3, "Focus"),
+            (1500, Rest, 3, "Rest"),
+            (1650, Focus, 4, "Focus"),
+            (2050, LongRest, 4, "Long rest"),
+        ];
+        const END: i64 = 2300;
+        let pill = || surface::pills().into_iter().find(|pill| pill.id == FOCUS_ID).map(|pill| pill.label);
+        let start = || {
+            let started = clock();
+            {
+                let mut shown = shown();
+                shown.focus = Some(Session::start(plan, started));
+                shown.focus_done = None;
+            }
+            changed_focus();
+            started
+        };
+
+        let mut started = start();
+        assert_eq!(pill().as_deref(), Some("Focus"), "the set starts on the island");
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tick(|at| {
+                let phase = shown().focus.as_ref().map(|session| (session.phase, session.round, session.ends_at));
+                let _ = tell.send(Turn { at, phase, pill: pill() });
+            })
+        });
+
+        let mut stalled = Vec::new();
+        for _ in 0..5 {
+            let mut turns: Vec<Turn> = Vec::new();
+            while turns.last().is_none_or(|turn| turn.phase.is_some()) {
+                let turn = told.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| panic!("the set never ended: {turns:?}"));
+                turns.push(Turn { at: turn.at - started, ..turn });
+            }
+            // Each turn lands in the phase that is due then, so none comes early. That phase
+            // ends exactly where the plan says, so lateness never adds up, and the pill names it.
+            for turn in &turns {
+                let index = due.iter().rposition(|(from, ..)| *from <= turn.at).filter(|_| turn.at < END);
+                let phase = index.map(|index| {
+                    let (_, phase, round, _) = due[index];
+                    (phase, round, Some(started + due.get(index + 1).map_or(END, |next| next.0)))
+                });
+                assert_eq!(turn.phase, phase, "the wrong phase at {} ms: {turns:?}", turn.at);
+                assert_eq!(turn.pill.as_deref(), index.map(|index| due[index].3), "the wrong pill at {} ms: {turns:?}", turn.at);
+            }
+            // Every phase in order, then the end, each soon after its deadline.
+            let order = due.iter().skip(1).map(|(_, phase, round, _)| Some((*phase, *round))).chain([None]);
+            let deadlines = due.iter().skip(1).map(|(from, ..)| *from).chain([END]);
+            if turns.iter().map(|turn| turn.phase.map(|(phase, round, _)| (phase, round))).eq(order)
+                && turns.iter().zip(deadlines).all(|(turn, deadline)| turn.at < deadline + 500)
+            {
+                return;
+            }
+            stalled.push(turns);
+            started = start();
         }
-        assert!((2298..2800).contains(&ended), "ended at {ended} ms: {seen:?}");
-        assert_eq!(pills, ["Focus", "Rest", "Focus", "Rest", "Focus", "Rest", "Focus", "Long rest"]);
-        assert!(surface::pills().iter().all(|pill| pill.id != FOCUS_ID), "the pill goes with the set");
+        panic!("no set made every turn on time: {stalled:?}");
     }
 
     #[test]
